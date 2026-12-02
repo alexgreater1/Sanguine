@@ -35,8 +35,27 @@ The game renders in GAMMA colour space.
 - Player: `LabPlayer` (`Session.Player`, `mine` body with `Feet`, `StepGrounded`, `WalkVelocity`).
 - Other mods followed: CARL Blood Colors (`BloodColorsPlugin`: preset/custom/rainbow/opacity, read by reflection), CARL Silly Cat (`SillyCatPlugin`: paw prints).
 
+## When the game updates
+A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to support it first. Then:
+1. Install it to a NEW folder (keep the old one playable). Install BepInEx, run the game once so it
+   generates `BepInEx/interop` (new wrappers for the game's code).
+2. `dotnet run --project tools/apicheck/apicheck.csproj -c Release -- "<new game>/BepInEx" dist/Sanguine/Sanguine.dll`
+   lists every game method Sanguine calls that is missing or broken. Rebuild against the new
+   GameDir too: compile errors show renamed types/members.
+3. Check the hooks still exist (they are installed by name; a missing one only turns its feature
+   off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
+   `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
+   `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`.
+4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
+   Pelvis, Chest, Head, Injuries), `HitZone` (Region, Body, Blood = BloodContact: Touching,
+   Point, Normal, Surface), `HumanoidInjuries` (lungHit, airwayHit, BlastLung), `BloodDroplets.Kind`
+   and BodyLayer/PlayerLayer, `LabEffects.Live/Pools/Droplets`, `LabPlayer` (Session.Player,
+   mine, StepGrounded, WalkVelocity). Use `tools/ifacedump` to see the new shapes.
+5. Run with `DebugLog = true` and read the 5 s status line: counts that stay 0 show what stopped.
+   Also check whether the game's own new blood visuals need hiding (`HideGamePools` only hides pool chunks).
+
 ## Roadmap (owner's order)
-1. Smears on walls (bodies sliding against / slumping down walls) – added in 0.2.0 (FlowCore.Smears.cs), being tested
+1. Smears on walls (bodies sliding against / slumping down walls) – added in 0.2.0 (FlowCore.Smears.cs), works
 2. Ceiling blood (sticks, gathers into hanging drops, drips)
 3. Clot skin on old pools (tears when walked/dragged through)
 Later: cavity pooling (setting `Experimental/CavityPoolingUnfinished`, off: pool floats above wounds).
