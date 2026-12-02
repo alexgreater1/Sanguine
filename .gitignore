@@ -9,3 +9,7 @@ Plugin/bin/
 Plugin/obj/
 dist/
 *.user
+
+# developer tools' build output
+tools/*/bin/
+tools/*/obj/
