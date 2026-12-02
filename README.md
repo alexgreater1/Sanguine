@@ -75,6 +75,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Shine`, `Variation` | Wet reflections and glints; natural variation across a pool (0 = flat colour) |
 | `PoolThickness`, `PoolRoundness` | How thick pools look (about 3 mm) and how round their rims are |
 | `Relief` | Tiny floor unevenness that gives pools uneven, natural outlines |
+| `PoolTendrils` | Pools reach out in tendrils as they spread, and big gushes throw short fingers outward (0 = round pools) |
 | `SplatterVariation` | Random drop sizes and satellite droplets (0 = drops exactly as the game reports them) |
 | `Ripples`, `EdgeDetail` | Soft ripples across pools; how splashy and scalloped pool edges are |
 | `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and pick it up and smear it in streaks (on floors, and on walls when a bloody body slides against or slumps down one) |

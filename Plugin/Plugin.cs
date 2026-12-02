@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.4.0";
+    public const string Version = "0.4.1";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -51,7 +51,7 @@ internal static class Settings
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
-        PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin;
+        PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -125,6 +125,7 @@ internal static class Settings
         WallBlood = c.Bind("Walls", "WallBlood", true, "Blood that hits walls stays on them as fluid: small specks cling where they land, bigger splashes run down in streaks that thin out and stop, and blood that reaches the floor or a ledge drips down onto it. Changes apply while the game is running.");
         CeilingBlood = c.Bind("Walls", "CeilingBlood", true, "Blood thrown up onto ceilings and the undersides of things sticks there, gathers into hanging drops and drips down onto the floor. Changes apply while the game is running.");
         WallStick = c.Bind("Walls", "WallStick", 0.0008f, "How deep (m) blood on a wall must gather before it runs down; thinner films and small drops cling. Lower = more and longer runs, higher = blood mostly stays where it lands. Changes apply while the game is running.");
+        PoolTendrils = c.Bind("Fluid", "PoolTendrils", 1.0f, "Pools reach out in tendrils in different directions as they spread (along faint channels in the floor), and big gushes throw short fingers out from where they land, instead of pools growing as circles (0 = round pools, 1 = full). Changes apply while the game is running.");
         Relief = c.Bind("Fluid", "Relief", 0.0006f, "Tiny unevenness of floors (m) that blood gathers and runs along, so pools get natural uneven shapes instead of circles. 0 = perfectly flat. Applies to newly wetted floor.");
         YieldDepth = c.Bind("Fluid", "YieldDepth", 0.00004f, "Surface height difference between cells (m) needed before blood moves at all. Higher = pools stop spreading sooner.");
         FrontDepth = c.Bind("Fluid", "FrontDepth", 0.0015f, "Depth (m) at which blood flows freely. Thinner films barely move.");

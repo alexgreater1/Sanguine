@@ -39,7 +39,7 @@ Shader "Hidden/CarlFlow/Sim"
         float4 _CFFrothP;       // x = how much froth survives a step (bubbles slowly pop)
         float _CFPushCount;
         float4 _CFWaveP;        // x = ripple speed m/s, y = excitation gain, z = damping per step
-        float4 _CFHold;         // x = depth (m) a pool's edge needs to creep onto dry floor, y = factor on already-wetted floor
+        float4 _CFHold;         // x = depth (m) a pool's edge needs to creep onto dry floor, y = factor on already-wetted floor, z = wall stick depth, w = tendrils (0..1)
         float4 _CFCoverSize;    // x = coverage map size in px, y = blocks per tile side
 
         float4 _CFRect;       // xy = origin, zw = size of the drawn region in target uv
@@ -121,6 +121,30 @@ Shader "Hidden/CarlFlow/Sim"
             int R = (int)_CFAtlas.z; int T = (int)_CFAtlas.w;
             int2 t = p / R;
             return tex2Dlod(_CFTiles, float4((t + 0.5) / (float)T, 0, 0)).w > 0.5;
+        }
+
+        // Faint channels in a floor (wear, scratches, grout): thin wandering lines a few cm
+        // apart, warped so they run in every direction. 0..1, 1 along a channel. A pool's edge
+        // creeps along them far more easily, so pools put out tendrils instead of growing round.
+        float CHash(float2 q)
+        {
+            q = frac(q * float2(123.34, 456.21));
+            q += dot(q, q + 45.32);
+            return frac(q.x * q.y);
+        }
+        float CNoise(float2 q)
+        {
+            float2 i = floor(q), f = frac(q);
+            float2 u = f * f * (3.0 - 2.0 * f);
+            return lerp(lerp(CHash(i), CHash(i + float2(1, 0)), u.x),
+                        lerp(CHash(i + float2(0, 1)), CHash(i + 1.0), u.x), u.y);
+        }
+        float ChannelAt(float2 w)
+        {
+            float2 q = w / 0.09;
+            float2 warp = float2(CNoise(q * 0.45 + 1.7), CNoise(q * 0.45 + 8.3)) * 1.6;
+            float ridge = 1.0 - abs(2.0 * CNoise(q + warp) - 1.0);
+            return smoothstep(0.7, 0.93, ridge);
         }
 
         // Liquid depth in a cell that holds blood (0 in blocked cells and drop-offs; drop-offs
@@ -240,6 +264,9 @@ Shader "Hidden/CarlFlow/Sim"
                     else if (sq.x < 1e-5)
                     {
                         float hold = _CFHold.x * (sq.y >= _CFDry.z * 0.5 ? _CFHold.y : 1.0);
+                        // along a faint channel in the floor the edge creeps on far more easily:
+                        // tendrils reaching out from the pool in different directions
+                        if (_CFHold.w > 0) hold *= 1.0 - 0.8 * saturate(_CFHold.w) * ChannelAt(CellWorld(q));
                         if (dHq < hold) continue;
                     }
                     open[d] = true;

@@ -234,8 +234,10 @@ internal sealed partial class FlowCore
             wNext = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowWaveB");
             frCur = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothA");      // lung froth
             frNext = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothB");
-            skCur = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowSkinA");        // clot skin 0..1
-            skNext = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowSkinB");
+            // clot skin 0..1, full float: it grows by ~1e-4 a step, which half floats round away
+            // once it passes ~0.13 (the skin stalled there and barely showed)
+            skCur = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowSkinA");
+            skNext = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowSkinB");
             drCur = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainA");   // blood gone over edges
             drNext = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainB");
             int coverSize = T * CoverBlocks;
@@ -718,7 +720,27 @@ internal sealed partial class FlowCore
         float total = ml * Math.Clamp(MathF.Exp(Gauss() * s - 0.5f * s * s), 0.06f, 3.5f);
         float mainShare = 1f - vary * (0.15f + 0.4f * (float)rng.NextDouble());   // 45-85 % at 1
         mainShare = Math.Clamp(mainShare, 0.3f, 1f);
-        Route(p, total * mainShare, froth);
+        float mainMl = total * mainShare;
+
+        // A big gush hitting the floor throws short fingers of blood outward from where it
+        // lands, so the pool it starts has tendrils instead of being a round blob.
+        float tendrils = Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f);
+        if (tendrils > 0f && mainMl > 0.4f && rng.NextDouble() < 0.75 * tendrils)
+        {
+            int fingers = 2 + rng.Next(3);
+            float each = mainMl * 0.07f;
+            float landR = Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(mainMl);
+            float a0 = (float)(rng.NextDouble() * Math.PI * 2);
+            for (int f = 0; f < fingers; f++)
+            {
+                float a = a0 + f * MathF.PI * 2f / fingers + Gauss() * 0.5f;
+                var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                float len = Math.Clamp(0.035f + 0.05f * MathF.Sqrt(mainMl), 0.03f, 0.16f) * (0.6f + 0.8f * (float)rng.NextDouble());
+                SmearLine(p + dir * (landR * 0.8f), p + dir * (landR + len), each);
+            }
+            mainMl -= each * fingers;
+        }
+        Route(p, mainMl, froth);
 
         // Big drops landing throw a crown of fine droplets that fly out and land around them,
         // giving pools a ring of spray (as in a headshot pool) instead of a clean blob.
@@ -1097,15 +1119,16 @@ internal sealed partial class FlowCore
         // a pool's edge only creeps onto dry floor this deep (a third of that on floor wetted before);
         // on walls, blood only runs on (down, or off an edge) once it has gathered WallStick deep
         Shader.SetGlobalVector("_CFHold", new Vector4(Math.Max(0f, Settings.SpreadDepth.Value), 0.35f,
-            Math.Max(0f, Settings.WallStick.Value), 0));
+            Math.Max(0f, Settings.WallStick.Value), Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f)));
         Shader.SetGlobalVector("_CFDry", new Vector4(Settings.Evaporation.Value, Settings.DryRate.Value,
             Settings.StainPerWetting.Value, Math.Max(1f, Settings.OxidiseSeconds.Value)));
         Shader.SetGlobalVector("_CFStatsSize", new Vector4(2 * T, T, 0, 0));
-        // clot skin starts forming a quarter of the way to a full clot and covers in about a third more
+        // clot skin starts forming an eighth of the way to a full clot (~30 s at the default 240)
+        // and covers fully about 40 s later
         float skinK = Math.Clamp(Settings.ClotSkin.Value, 0f, 2f);
         skinOn = skinK > 0f;
         float clot = Math.Max(1f, Settings.ClotSeconds.Value);
-        Shader.SetGlobalVector("_CFSkinP", new Vector4(clot * 0.25f, clot * 0.35f, skinK, 0));
+        Shader.SetGlobalVector("_CFSkinP", new Vector4(clot * 0.12f, clot * 0.17f, skinK, 0));
 
         // new tiles: wipe their region, then copy in the scanned floor
         foreach (int idx in clearOps)

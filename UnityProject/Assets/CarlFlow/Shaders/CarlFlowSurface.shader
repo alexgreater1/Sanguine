@@ -529,7 +529,7 @@ Shader "Hidden/CarlFlow/Surface"
             {
                 float2 wq = wp * 110.0;
                 float w0 = Wrinkle(wq), wxr = Wrinkle(wq + float2(0.25, 0)), wzr = Wrinkle(wq + float2(0, 0.25));
-                float amt = 0.35 * skin + 0.6 * tornEdge;
+                float amt = 0.5 * skin + 0.7 * tornEdge;
                 dx += (wxr - w0) * amt;
                 dz += (wzr - w0) * amt;
             }
@@ -576,7 +576,7 @@ Shader "Hidden/CarlFlow/Surface"
             fresh *= lerp(1.0, 0.88, s.w);
             // skinned-over blood is duller and slightly browner; the torn skin's edge catches
             // a little more light, like a lifted flap
-            fresh = lerp(fresh, fresh * float3(0.8, 0.68, 0.66), skin);
+            fresh = lerp(fresh, fresh * float3(0.72, 0.58, 0.56), skin);
             fresh *= 1.0 + 0.22 * tornEdge * skin;
 
             // A pool dries from its edge in: as it ages, a darker, browner, matte ring forms
@@ -599,7 +599,7 @@ Shader "Hidden/CarlFlow/Surface"
             o.Albedo = lerp(dried, fresh, wet) * tone * _CFTint.x;
             o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.6 * rim * wet)
                     * lerp(1.0, 0.35, rimDry)
-                    * lerp(1.0, 0.3, skin);                     // a skin is satin, not a mirror
+                    * lerp(1.0, 0.25, skin);                    // a skin is satin, not a mirror
 
             // Mirror reflection of what is around the pool (bodies, walls, props), strongest at
             // low angles like any liquid; where nothing on screen is found, the room's reflection
