@@ -1,0 +1,11 @@
+﻿# Unity caches and per-user files
+UnityProject/[Ll]ibrary/
+UnityProject/[Tt]emp/
+UnityProject/[Ll]ogs/
+UnityProject/[Uu]ser[Ss]ettings/
+UnityProject/[Oo]bj/
+# .NET build output
+Plugin/bin/
+Plugin/obj/
+dist/
+*.user

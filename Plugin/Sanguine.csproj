@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Set GameDir to the folder that contains the game's .exe and the BepInEx folder,
+    or pass it on the command line:  dotnet build -c Release -p:GameDir="D:\Games\Project Carl"
+  -->
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Games\Project Carl</GameDir>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>Sanguine</AssemblyName>
+    <RootNamespace>CarlFlow</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType>
+    <BepInExDir>$(GameDir)\BepInEx</BepInExDir>
+    <DistDir>$(MSBuildThisFileDirectory)..\dist\Sanguine</DistDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx.Core"><HintPath>$(BepInExDir)\core\BepInEx.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.IL2CPP"><HintPath>$(BepInExDir)\core\BepInEx.Unity.IL2CPP.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.Common"><HintPath>$(BepInExDir)\core\BepInEx.Unity.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(BepInExDir)\core\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Common"><HintPath>$(BepInExDir)\core\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(BepInExDir)\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
+
+    <Reference Include="Il2Cppmscorlib"><HintPath>$(BepInExDir)\interop\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppSystem" Condition="Exists('$(BepInExDir)\interop\Il2CppSystem.dll')"><HintPath>$(BepInExDir)\interop\Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine" Condition="Exists('$(BepInExDir)\interop\UnityEngine.dll')"><HintPath>$(BepInExDir)\interop\UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(BepInExDir)\interop\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(BepInExDir)\interop\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(BepInExDir)\interop\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(BepInExDir)\interop\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- The shader bundle is baked into Sanguine.dll, so players only need the one file. -->
+  <PropertyGroup>
+    <BundleFile>$(MSBuildThisFileDirectory)..\bundle\carlflow.bundle</BundleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(BundleFile)" LogicalName="carlflow.bundle" Condition="Exists('$(BundleFile)')" />
+  </ItemGroup>
+
+  <!-- After every build, put Sanguine.dll in dist\Sanguine (the folder you drag into BepInEx\plugins). -->
+  <Target Name="CopyToDist" AfterTargets="Build">
+    <MakeDir Directories="$(DistDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(DistDir)" />
+    <Message Importance="high" Text="Sanguine.dll copied to $(DistDir)" />
+    <Error Condition="!Exists('$(BundleFile)')" Text="bundle\carlflow.bundle is missing - build it from the Unity project first (menu Sanguine > Build Bundle). The DLL would not work without it." />
+  </Target>
+
+</Project>

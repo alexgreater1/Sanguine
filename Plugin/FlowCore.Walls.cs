@@ -1,0 +1,700 @@
+using System;
+using System.Collections.Generic;
+using ImpactLab;
+using UnityEngine;
+
+namespace CarlFlow;
+
+/// <summary>One flat wall that blood has landed on. Its tiles are laid out on it in a grid.</summary>
+internal sealed class WallPlane
+{
+    public int Id, Tiles;
+    public Vector3 N, U, V;     // out of the wall, along it (level), up it
+    public float C;             // the plane: every point p on it has dot(p, N) = C
+}
+
+/// <summary>
+/// Blood on walls. A wall is simulated like a floor stood on end: tiles laid out in the wall's
+/// plane, where each cell's "floor height" is the world height of the wall there, so the same
+/// shallow-water sim makes blood run down it. What makes it behave like a wall:
+///  * Blood clings. It only runs on (onto dry wall, or off an edge) once it has gathered
+///    WallStick deep, so fine spatter stays where it lands, and only bigger splashes run: as
+///    streaks with a bead at the tip, leaving a trail that thins them out until they stop.
+///  * Where the wall ends below (the floor, a shelf, a ledge) its cells are drop-offs. Those, and
+///    the drop-offs at floor ledges, keep a running total of what drains into them; the plugin
+///    reads that back with the wetness map and drips it down onto whatever is below: straight
+///    into the floor fluid where a wall meets the floor, as one of the game's falling droplets
+///    from anywhere higher.
+/// </summary>
+internal sealed partial class FlowCore
+{
+    private const float WallProbe = 0.06f;          // a wall cell's surface may stand up to this far off its plane
+    private const float WallSplatScale = 0.6f;      // drops landing on a wall stay more compact than on a floor
+    private const int MaxPlanes = 96;
+    private const float MinDripMl = 0.015f;         // blood goes over an edge in pours of at least this much
+
+    // The game's own (hidden) pools still overflow at edges and throw drips there. Sanguine's
+    // fluid carries that same blood over the edge and down the face, so those drips are dropped:
+    // slow game droplets well away from every body, where CarlFlow has blood right there.
+    private readonly List<Transform> bodyParts = new();
+    private readonly List<Vector3> partAt = new();
+    private float partsReadAt = -99f;
+    private static int overflowDropsStopped;
+
+    private void RefreshPartPositions(float now)
+    {
+        if (now - partsReadAt < 0.2f) return;
+        partsReadAt = now;
+        partAt.Clear();
+        try
+        {
+            foreach (var tf in bodyParts)
+                if (tf != null && !tf.WasCollected) partAt.Add(tf.position);
+        }
+        catch { partAt.Clear(); }
+    }
+
+    internal static bool IsPoolOverflowDrop(Vector3 p, Vector3 v, BloodDroplets.Kind kind)
+    {
+        var s = self;
+        if (s == null || !s.ready || failed || !Settings.HideGamePools.Value) return false;
+        if (kind == BloodDroplets.Kind.Spray || kind == BloodDroplets.Kind.Puff) return false;
+        if (v.x * v.x + v.y * v.y + v.z * v.z > 2.25f) return false;          // thrown, not dripping
+        if (s.bodies.Count > 0 && s.partAt.Count == 0) return false;          // can't tell where bodies are
+        foreach (var q in s.partAt)
+        {
+            float dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+            if (dx * dx + dy * dy + dz * dz < 0.25f) return false;            // from a wound
+        }
+        var t = s.FindNear(s.Cell(p.x), s.Cell(p.z), p.y, 0.6f);
+        if (t == null || !t.Ready || t.IsWall || s.WetAt(t, p) < 0.0002f) return false;
+        overflowDropsStopped++;
+        return true;
+    }
+
+    private static readonly List<Vector3> depositNormals = new();   // in step with `deposits`
+    private static int wallDepositsSeen;
+
+    private readonly List<WallPlane> planes = new();
+    private readonly Dictionary<(int, int, int), Tile> wallTiles = new();   // (plane, u, v)
+    private readonly HashSet<(int, int, int)> bareWall = new();             // scanned: no wall surface there
+    private int nextPlaneId;
+
+    // Blood draining off edges, per wetness-map block (16 x 16 per tile): the total drained so far
+    // as last read back, the cell most of it went into, how much of that total has been handled,
+    // and blood waiting until there is a drop's worth.
+    private float[] drainNow, drainCell, drainSeen, drainPending;
+    private struct Drain { public int Tile, Block, Cell; public float Ml; }
+    private readonly List<Drain> drains = new();
+    private int dripsSinceLog, spillsSinceLog, faceSpillsSinceLog;
+    private float drippedMlSinceLog;
+    private const float LedgeDrop = 0.04f;          // as LEDGE in the sim shader: a sheer drop between two cells
+
+    // The game paints droplets that hit walls itself and (almost) never reports them as deposits,
+    // so CarlFlow follows each sizeable droplet the game throws (it sees every launch through the
+    // Emit hook) and catches where it hits a wall. Floors still come from the game's deposits.
+    private struct Flight { public Vector3 P, V; public float Ml, Age, Froth; }
+    private static readonly List<Flight> launched = new();   // from the Emit hook, picked up next update
+    private readonly List<Flight> flights = new();
+    private const float TrackMinMl = 0.002f;                  // finer mist would not show as fluid anyway
+    private const int MaxFlights = 384;
+    private int wallHitsSinceLog, flightsSinceLog;
+
+    internal static void TrackDrop(Vector3 pos, Vector3 vel, float ml)
+    {
+        if (failed || ml < TrackMinMl || float.IsNaN(ml) || launched.Count >= 512) return;
+        if (!Settings.WallBlood.Value) return;
+        launched.Add(new Flight { P = pos, V = vel, Ml = ml });
+    }
+
+    // as QueueDeposit: no wall blood on bodies, the player, or anything that moves
+    private static bool WallSurfaceOk(Collider c)
+    {
+        if (c == null) return true;
+        int layer = c.gameObject.layer;
+        int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
+        if ((body > 0 && layer == body) || (player > 0 && layer == player)) return false;
+        return c.attachedRigidbody == null;
+    }
+
+    // Moves every followed droplet along its fall (gravity only) and checks the stretch it
+    // covered this frame for a hit. A wall hit becomes a wall deposit; anything else (floor,
+    // body, prop, ceiling) just ends it.
+    private void StepFlights(float dt)
+    {
+        if (launched.Count > 0)
+        {
+            foreach (var l in launched)
+            {
+                if (flights.Count >= MaxFlights) break;
+                var f = l;
+                f.Froth = FrothFor(f.P);                       // foamy if it left a lung or airway wound
+                flights.Add(f);
+                flightsSinceLog++;
+            }
+            launched.Clear();
+        }
+        if (flights.Count == 0 || dt <= 1e-5f) return;
+        dt = Math.Min(dt, 0.05f);
+        int mask = ~(1 << 2);
+        int player = BloodDroplets.PlayerLayer, body = BloodDroplets.BodyLayer;
+        if (player > 0) mask &= ~(1 << player);
+        // just after launch a droplet is still leaving the body it came from (the game lets it
+        // pass through that body's own limbs), so bodies only stop it after that
+        int leaving = body > 0 ? mask & ~(1 << body) : mask;
+        for (int i = flights.Count - 1; i >= 0; i--)
+        {
+            var f = flights[i];
+            float vy = f.V.y - 9.81f * dt;
+            float dx = f.V.x * dt, dy = (f.V.y + vy) * 0.5f * dt, dz = f.V.z * dt;
+            float len = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+            int m = f.Age < 0.12f ? leaving : mask;
+            f.Age += dt;
+            bool done = f.Age > 4f;
+            if (!done && len > 1e-5f &&
+                Physics.Raycast(f.P, new Vector3(dx / len, dy / len, dz / len), out RaycastHit hit, len, m, QueryTriggerInteraction.Ignore))
+            {
+                done = true;
+                var n = hit.normal;
+                if (n.y < 0.5f && n.y > -0.4f && WallSurfaceOk(hit.collider))
+                {
+                    depositsSeen++;
+                    wallDepositsSeen++;
+                    wallHitsSinceLog++;
+                    SpatterWall(hit.point, n, f.Ml, new Vector3(f.V.x, vy, f.V.z), f.Froth);   // knows how it hit
+                }
+            }
+            if (done)
+            {
+                int last = flights.Count - 1;
+                flights[i] = flights[last];
+                flights.RemoveAt(last);
+                continue;
+            }
+            f.P = new Vector3(f.P.x + dx, f.P.y + dy, f.P.z + dz);
+            f.V = new Vector3(f.V.x, vy, f.V.z);
+            flights[i] = f;
+        }
+    }
+
+    // =====================================================================
+    //  Small vector helpers (plain float math: cheap, and nothing the game's build may strip)
+    // =====================================================================
+
+    private static float Dot(Vector3 a, Vector3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+    private static Vector3 Cross(Vector3 a, Vector3 b) =>
+        new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+
+    private static Vector3 Unit(Vector3 a)
+    {
+        float l = MathF.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+        return l > 1e-6f ? new Vector3(a.x / l, a.y / l, a.z / l) : a;
+    }
+
+    // a point on a wall tile: (cu, cv) cells across and up it, `outward` metres out of its plane
+    private Vector3 WallPoint(Tile t, float cu, float cv, float outward)
+    {
+        float a = cu * cell, b = cv * cell;
+        return new Vector3(
+            t.Origin.x + t.U.x * a + t.V.x * b + t.N.x * outward,
+            t.Origin.y + t.U.y * a + t.V.y * b + t.N.y * outward,
+            t.Origin.z + t.U.z * a + t.V.z * b + t.N.z * outward);
+    }
+
+    private static Quaternion NoRotation()
+    {
+        var q = new Quaternion();
+        q.w = 1f;
+        return q;
+    }
+
+    // the rotation whose local x, y and z axes point along the given directions
+    // (orthonormal and right-handed, x = y cross z)
+    private static Quaternion BasisRotation(Vector3 x, Vector3 y, Vector3 z)
+    {
+        float m00 = x.x, m10 = x.y, m20 = x.z;
+        float m01 = y.x, m11 = y.y, m21 = y.z;
+        float m02 = z.x, m12 = z.y, m22 = z.z;
+        var q = new Quaternion();
+        float tr = m00 + m11 + m22;
+        if (tr > 0f)
+        {
+            float s = MathF.Sqrt(tr + 1f) * 2f;
+            q.w = 0.25f * s; q.x = (m21 - m12) / s; q.y = (m02 - m20) / s; q.z = (m10 - m01) / s;
+        }
+        else if (m00 > m11 && m00 > m22)
+        {
+            float s = MathF.Sqrt(1f + m00 - m11 - m22) * 2f;
+            q.w = (m21 - m12) / s; q.x = 0.25f * s; q.y = (m01 + m10) / s; q.z = (m02 + m20) / s;
+        }
+        else if (m11 > m22)
+        {
+            float s = MathF.Sqrt(1f + m11 - m00 - m22) * 2f;
+            q.w = (m02 - m20) / s; q.x = (m01 + m10) / s; q.y = 0.25f * s; q.z = (m12 + m21) / s;
+        }
+        else
+        {
+            float s = MathF.Sqrt(1f + m22 - m00 - m11) * 2f;
+            q.w = (m10 - m01) / s; q.x = (m02 + m20) / s; q.y = (m12 + m21) / s; q.z = 0.25f * s;
+        }
+        return q;
+    }
+
+    // =====================================================================
+    //  Deposits on walls
+    // =====================================================================
+
+    // the wall a point lies on (deposits on the same flat wall share one plane, so their tiles
+    // line up); a new one if none matches
+    private WallPlane PlaneFor(Vector3 p, Vector3 normal)
+    {
+        var n = Unit(normal);
+        float c = Dot(p, n);
+        WallPlane best = null;
+        float bestD = 0.03f;
+        foreach (var pl in planes)
+        {
+            if (Dot(pl.N, n) < 0.985f) continue;
+            float d = MathF.Abs(c - pl.C);
+            if (d < bestD) { bestD = d; best = pl; }
+        }
+        if (best != null) return best;
+
+        float upAlong = 1f - n.y * n.y;
+        if (upAlong < 1e-3f) return null;                     // level surface: not a wall
+        if (planes.Count >= MaxPlanes)
+        {
+            int unused = planes.FindIndex(x => x.Tiles <= 0);
+            if (unused < 0) return null;
+            int id = planes[unused].Id;
+            bareWall.RemoveWhere(k => k.Item1 == id);
+            planes.RemoveAt(unused);
+        }
+        // V: straight up the wall (world up with the wall's normal taken out); U: level, along it
+        var v = Unit(new Vector3(-n.x * n.y, upAlong, -n.z * n.y));
+        var plane = new WallPlane { Id = nextPlaneId++, N = n, U = Cross(n, v), V = v, C = c };
+        planes.Add(plane);
+        return plane;
+    }
+
+    // Like Spatter on floors (a random size, plus small satellite drops thrown around it), laid
+    // out in the wall's plane. No crown of flying droplets: those fly up off floors.
+    // `vel`: how the drop was moving when it hit, if known. A drop hitting a wall at an angle
+    // carries on along it a little: its splat is stretched along its path (longer the faster
+    // and more glancing the hit), with its satellite specks thrown on ahead, like real spatter.
+    // `froth`: how foamy it is (lung and airway wounds), 0..1.
+    private void SpatterWall(Vector3 p, Vector3 n, float ml, Vector3 vel = default, float froth = 0f)
+    {
+        var pl = PlaneFor(p, n);
+        if (pl == null) return;
+        float vary = Math.Clamp(Settings.SplatterVariation.Value, 0f, 2f);
+        if (vary <= 0f || ml < 0.01f) { RouteWall(pl, p, ml, froth); return; }     // fine mist: no satellites
+
+        float s = 0.9f * vary;
+        float total = ml * Math.Clamp(MathF.Exp(Gauss() * s - 0.5f * s * s), 0.06f, 3.5f);
+        float mainShare = Math.Clamp(1f - vary * (0.15f + 0.4f * (float)rng.NextDouble()), 0.3f, 1f);
+        float mainMl = total * mainShare;
+        float mainSigma = (Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(mainMl)) * WallSplatScale;
+
+        // the hit's motion along the wall
+        float vu = Dot(vel, pl.U), vv = Dot(vel, pl.V);
+        float along = MathF.Sqrt(vu * vu + vv * vv);
+        float throwDir, spread;
+        if (along > 0.6f)
+        {
+            float du = vu / along, dv = vv / along;
+            float into = MathF.Max(0.3f, MathF.Abs(Dot(vel, pl.N)));
+            float len = Math.Clamp(mainSigma * 1.5f * (along / into) * (0.6f + 0.8f * (float)rng.NextDouble()), 0.004f, 0.07f);
+            var end = new Vector3(p.x + (pl.U.x * du + pl.V.x * dv) * len,
+                                  p.y + (pl.U.y * du + pl.V.y * dv) * len,
+                                  p.z + (pl.U.z * du + pl.V.z * dv) * len);
+            RouteWallStreak(pl, p, end, mainMl, Math.Max(mainSigma * 0.8f, cell * 0.6f), froth);
+            throwDir = MathF.Atan2(dv, du);
+            spread = 0.45f;
+        }
+        else
+        {
+            RouteWall(pl, p, mainMl, froth);
+            throwDir = (float)(rng.NextDouble() * Math.PI * 2);
+            spread = 1.1f;
+        }
+
+        float rest = total - mainMl;
+        if (rest <= 0f) return;
+        int k = Math.Clamp(1 + (int)(rng.NextDouble() * (3.0 + 4.0 * Math.Sqrt(total)) * vary), 1, 10);
+        Span<float> w = stackalloc float[10];
+        float wsum = 0f;
+        for (int i = 0; i < k; i++) { float r = (float)rng.NextDouble(); w[i] = 0.05f + r * r; wsum += w[i]; }
+        for (int i = 0; i < k; i++)
+        {
+            float a = throwDir + Gauss() * spread;
+            float dist = mainSigma * (1.8f + (spread < 1f ? 9f : 6f) * (float)rng.NextDouble());
+            float cu = MathF.Cos(a) * dist, cv = MathF.Sin(a) * dist;
+            var q = new Vector3(p.x + pl.U.x * cu + pl.V.x * cv, p.y + pl.U.y * cu + pl.V.y * cv, p.z + pl.U.z * cu + pl.V.z * cv);
+            RouteWall(pl, q, rest * w[i] / wsum, froth);
+        }
+    }
+
+    private void RouteWall(WallPlane pl, Vector3 p, float ml, float froth = 0f)
+    {
+        var t = WallTileAt(pl, Cell(Dot(p, pl.U)), Cell(Dot(p, pl.V)));
+        if (t == null)
+        {
+            // no wall surface here after all (or no room for another tile): it falls to the floor
+            DropToFloor(new Vector3(p.x + pl.N.x * 0.02f, p.y, p.z + pl.N.z * 0.02f), ml);
+            return;
+        }
+        t.LastWet = Time.time;
+        if (!t.Ready)
+        {
+            if (t.Pending.Count < 1024) t.Pending.Add(new PendingDrop { P = p, Ml = ml, Froth = froth });
+            return;
+        }
+        Splat(t, p, ml, froth);
+        // a big drop will run down: get the wall below ready before it gets there
+        if (t.Nb[2] == null && ml > 0.05f && t.LocalV(p) < S * 0.5f) WallNeighbour(t, 2);
+    }
+
+    // A narrow streak of blood on a wall from a down to b (blood poured over an edge).
+    private void RouteWallStreak(WallPlane pl, Vector3 a, Vector3 b, float ml, float sigmaWanted = 0f, float froth = 0f)
+    {
+        var t = WallTileAt(pl, Cell(Dot(a, pl.U)), Cell(Dot(a, pl.V)));
+        if (t == null) { RouteWall(pl, a, ml, froth); return; }
+        t.LastWet = Time.time;
+        if (!t.Ready)
+        {
+            // first pour onto this face: put it in as drops along the streak once it is scanned
+            if (t.Pending.Count < 1020)
+                for (int k = 0; k < 3; k++)
+                {
+                    float f = (k + 0.5f) / 3f;
+                    t.Pending.Add(new PendingDrop { P = new Vector3(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f), Ml = ml / 3f, Froth = froth });
+                }
+            return;
+        }
+        float vol = ml * 1e-6f * Settings.VolumeScale.Value;
+        float sigma = sigmaWanted > 0f ? Math.Clamp(sigmaWanted, cell * 0.45f, 0.05f) : Math.Max(cell * 0.6f, 0.004f);
+        float len = MathF.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
+        float amp = vol / (2f * MathF.PI * sigma * sigma + len * MathF.Sqrt(2f * MathF.PI) * sigma);
+        AddSplat(t, a, sigma / cell, amp, froth, b);
+        // the part of it that reaches into the tile below
+        if (t.LocalV(b) < 3f * sigma)
+        {
+            var nb = WallNeighbour(t, 2);
+            if (nb != null && nb.Ready) AddSplat(nb, a, sigma / cell, amp, froth, b);
+        }
+    }
+
+    // =====================================================================
+    //  Wall tiles
+    // =====================================================================
+
+    private Tile WallTileAt(WallPlane pl, int iu, int iv)
+    {
+        var key = (pl.Id, iu, iv);
+        if (wallTiles.TryGetValue(key, out var t)) return t;
+        if (bareWall.Contains(key)) return null;
+        return CreateWallTile(pl, iu, iv);
+    }
+
+    private Tile WallNeighbour(Tile t, int d)
+    {
+        if (t.Nb[d] != null) return t.Nb[d];
+        if (t.Plane == null) return null;
+        var nb = WallTileAt(t.Plane, t.Ix + Dx[d], t.Iz + Dz[d]);
+        if (nb != null && t.Nb[d] == null && nb.Nb[d ^ 1] == null)
+        {
+            t.Nb[d] = nb;
+            nb.Nb[d ^ 1] = t;
+            nbrDirty = true;
+        }
+        return nb;
+    }
+
+    private Tile CreateWallTile(WallPlane pl, int iu, int iv)
+    {
+        int idx = AllocIndex();
+        if (idx < 0) return null;
+        float a = iu * S, b = iv * S;
+        var o = new Vector3(pl.U.x * a + pl.V.x * b + pl.N.x * pl.C,
+                            pl.U.y * a + pl.V.y * b + pl.N.y * pl.C,
+                            pl.U.z * a + pl.V.z * b + pl.N.z * pl.C);
+        var t = new Tile
+        {
+            Index = idx, Ix = iu, Iz = iv, IsWall = true, Plane = pl,
+            Origin = o, U = pl.U, V = pl.V, N = pl.N,
+            X0 = o.x, Z0 = o.z, BaseY = o.y,
+            Bed = new float[R * R], Off = new float[R * R], LastWet = Time.time
+        };
+        slots[idx] = t;
+        wallTiles[(pl.Id, iu, iv)] = t;
+        pl.Tiles++;
+        bakeQueue.Add(t);
+        clearOps.Add(idx);
+        ResetDrains(idx);
+        for (int d = 0; d < 4; d++)
+            if (wallTiles.TryGetValue((pl.Id, iu + Dx[d], iv + Dz[d]), out var nb) && nb.Nb[d ^ 1] == null)
+            {
+                t.Nb[d] = nb;
+                nb.Nb[d ^ 1] = t;
+            }
+        nbrDirty = true;
+        return t;
+    }
+
+    // Scan one row of a wall tile. A cell holds blood where a ray from just in front of the plane
+    // finds the wall's surface facing out (up to WallProbe off the plane; its height is the world
+    // height of that surface, its offset how far out it stands), with open air in front of it.
+    // Anything else is a drop-off: no wall there (a doorway, past a corner), or something in
+    // front of it (the floor, a shelf, a box against the wall).
+    private void BakeWallRow(Tile t, int z)
+    {
+        var n = t.N;
+        var back = new Vector3(-n.x, -n.y, -n.z);
+        for (int x = 0; x < R; x++)
+        {
+            var s = WallPoint(t, x + 0.5f, z + 0.5f, 0f);
+            var from = new Vector3(s.x + n.x * WallProbe, s.y + n.y * WallProbe, s.z + n.z * WallProbe);
+            float bed = Void, off = 0f;
+            if (Physics.Raycast(from, back, out RaycastHit hit, WallProbe * 2f, bakeMask, QueryTriggerInteraction.Ignore))
+            {
+                var hn = hit.normal;
+                if (hn.x * n.x + hn.y * n.y + hn.z * n.z > 0.8f && !IsLoose(hit))
+                {
+                    var hp = hit.point;
+                    var front = new Vector3(hp.x + n.x * 0.012f, hp.y + n.y * 0.012f, hp.z + n.z * 0.012f);
+                    if (!Physics.CheckSphere(front, 0.006f, bakeMask, QueryTriggerInteraction.Ignore))
+                    {
+                        bed = hp.y + WallRelief(t, hp);
+                        off = (hp.x - s.x) * n.x + (hp.y - s.y) * n.y + (hp.z - s.z) * n.z;
+                    }
+                }
+            }
+            t.Bed[z * R + x] = bed;
+            t.Off[z * R + x] = off;
+        }
+    }
+
+    // Invisible unevenness of a wall (only the sim sees it; the surface is drawn where the wall
+    // really is). Ridges a couple of centimetres apart across the wall that change slowly going
+    // down tilt runs to one side then the other, so they wander, bend round, split and merge
+    // instead of falling in straight lines. On top of that, broad gentle slopes (~15 cm across)
+    // send runs drifting diagonally for a while, one way here and the other way a little further
+    // along. Kept so that blood always keeps going down overall: no layer can tilt a run back up.
+    private static float WallRelief(Tile t, Vector3 p)
+    {
+        float u = Dot(p, t.U), v = Dot(p, t.V);
+        float drift = ValueNoise(u / 0.12f + 5.3f, v / 0.2f + 2.9f);                 // diagonal drift
+        float meander = 0.8f * ValueNoise(u / 0.02f + 3.1f, v / 0.09f + 7.7f)
+                      + 0.2f * ValueNoise(u / 0.008f + 11.3f, v / 0.03f + 1.9f);   // wiggles
+        return 0.03f * (drift - 0.5f) * 2f + 0.006f * (meander - 0.5f) * 2f;
+    }
+
+    // Where something stands out below on the wall (the floor, a shelf, a ledge), the wall ends
+    // for blood running down: it drips off there. The per-cell check can miss a paper-thin floor,
+    // so each column is also looked down along from its highest open cell. Returns false, and
+    // drops the tile, when there is no wall surface in it at all.
+    private bool FinishWallScan(Tile t)
+    {
+        int open = 0;
+        var down = new Vector3(-t.V.x, -t.V.y, -t.V.z);
+        for (int x = 0; x < R; x++)
+        {
+            int top = -1;
+            for (int z = R - 1; z >= 0; z--)
+                if (t.Bed[z * R + x] > Void + 1f) { top = z; break; }
+            if (top < 0) continue;
+            var from = WallPoint(t, x + 0.5f, top + 0.5f, t.Off[top * R + x] + 0.012f);
+            float reach = (top + 0.5f) * cell;
+            if (reach > cell && Physics.Raycast(from, down, out RaycastHit hit, reach, bakeMask, QueryTriggerInteraction.Ignore)
+                && Dot(hit.normal, t.V) > 0.5f)
+            {
+                float ledge = t.LocalV(hit.point) / cell;            // in cells up the tile
+                for (int z = 0; z <= top && z < ledge; z++) t.Bed[z * R + x] = Void;
+            }
+            for (int z = 0; z <= top; z++)
+                if (t.Bed[z * R + x] > Void + 1f) open++;
+        }
+        if (open > 0) return true;
+
+        if (t.Plane != null) bareWall.Add((t.Plane.Id, t.Ix, t.Iz));
+        foreach (var d in t.Pending)
+            DropToFloor(new Vector3(d.P.x + t.N.x * 0.02f, d.P.y, d.P.z + t.N.z * 0.02f), d.Ml);
+        t.Pending.Clear();
+        Release(t);
+        free.Push(t.Index);
+        return false;
+    }
+
+    // =====================================================================
+    //  Drips off edges (walls meeting the floor, shelves, ledges)
+    // =====================================================================
+
+    private void ResetDrains(int idx)
+    {
+        if (drainSeen == null) return;
+        int size = T * CoverBlocks, tx = idx % T, tz = idx / T;
+        for (int z = 0; z < CoverBlocks; z++)
+            for (int x = 0; x < CoverBlocks; x++)
+            {
+                int i = (tz * CoverBlocks + z) * size + tx * CoverBlocks + x;
+                drainSeen[i] = 0f;
+                drainPending[i] = 0f;
+            }
+    }
+
+    // After each wetness-map read: how much more blood has drained off an edge in each block since
+    // last time. Once a drop's worth has gathered, it is queued to drip.
+    private void CollectDrains()
+    {
+        int size = T * CoverBlocks;
+        if (drainSeen == null) { drainSeen = new float[size * size]; drainPending = new float[size * size]; }
+        float toMl = cell * cell * 1e6f / Math.Max(0.01f, Settings.VolumeScale.Value);   // depth sum -> game ml
+        for (int ti = 0; ti < slots.Length; ti++)
+        {
+            var t = slots[ti];
+            if (t == null || !t.Ready) continue;
+            int tx = ti % T, tz = ti / T;
+            for (int bz = 0; bz < CoverBlocks; bz++)
+            {
+                int row = (tz * CoverBlocks + bz) * size + tx * CoverBlocks;
+                for (int bx = 0; bx < CoverBlocks; bx++)
+                {
+                    int i = row + bx;
+                    float total = drainNow[i];
+                    float delta = total - drainSeen[i];
+                    if (delta == 0f) continue;
+                    drainSeen[i] = total;
+                    if (delta < 0f) continue;                      // wiped (tile reused): count on from here
+                    drainPending[i] += delta * toMl;
+                    if (drainPending[i] < MinDripMl) continue;
+                    if (drains.Count < 256)
+                        drains.Add(new Drain { Tile = ti, Block = bz * CoverBlocks + bx, Cell = (int)(drainCell[i] + 0.5f), Ml = drainPending[i] });
+                    drainPending[i] = 0f;
+                }
+            }
+        }
+    }
+
+    private void ProcessDrains()
+    {
+        if (drains.Count == 0) return;
+        int bs = R / CoverBlocks;
+        foreach (var dr in drains)
+        {
+            var t = slots[dr.Tile];
+            if (t == null || !t.Ready) continue;
+            int bx = dr.Block % CoverBlocks, bz = dr.Block / CoverBlocks;
+            int c = Math.Clamp(dr.Cell, 0, bs * bs - 1);
+            int sx = bx * bs + c % bs, sz = bz * bs + c / bs;     // the cell it went over the edge from
+            if (t.IsWall) DripOffWall(t, sx, sz, dr.Ml);
+            else SpillOffFloor(t, sx, sz, dr.Ml);
+        }
+        drains.Clear();
+    }
+
+    // scanned height of the cell next to (x, z) in direction d, looking into the neighbouring
+    // tile when it is across the edge; false when there is no tile there
+    private bool NeighbourBed(Tile t, int x, int z, int d, out float bed)
+    {
+        int nx = x + Dx[d], nz = z + Dz[d];
+        bed = 0f;
+        if (nx >= 0 && nz >= 0 && nx < R && nz < R) { bed = t.Bed[nz * R + nx]; return true; }
+        var nb = t.Nb[d];
+        if (nb == null || !nb.Ready) return false;
+        bed = nb.Bed[((nz + R) % R) * R + (nx + R) % R];
+        return true;
+    }
+
+    // Blood ran off the bottom (or a side) of a wall's surface: onto the floor at its foot, or as
+    // drips from a higher ledge.
+    private void DripOffWall(Tile t, int sx, int sz, float ml)
+    {
+        float off = t.Off[sz * R + sx];
+        for (int k = 0; k < 3; k++)
+        {
+            int d = k == 0 ? 2 : k - 1;                           // down, then left and right
+            if (!NeighbourBed(t, sx, sz, d, out float bn) || bn > Void + 1f) continue;
+            Drip(WallPoint(t, sx + 0.5f + Dx[d] * 0.5f, sz + 0.5f + Dz[d] * 0.5f, off + 0.012f), t.N, ml);
+            return;
+        }
+        Drip(WallPoint(t, sx + 0.5f, sz, off + 0.012f), t.N, ml);
+    }
+
+    // Blood went over the edge of a floor: a ledge, a step, a table's edge. It carries on down
+    // the face below the edge as wall blood (where there is one), else it drips straight off.
+    private void SpillOffFloor(Tile t, int sx, int sz, float ml)
+    {
+        float b = t.Bed[sz * R + sx];
+        if (b < Void + 1f || b > Wall - 1f) return;
+        int best = -1;
+        float bestDrop = LedgeDrop;
+        for (int d = 0; d < 4; d++)
+        {
+            if (!NeighbourBed(t, sx, sz, d, out float bn) || bn > Wall - 1f) continue;
+            float drop = bn < Void + 1f ? 100f : b - bn;
+            if (drop > bestDrop) { bestDrop = drop; best = d; }
+        }
+        var centre = new Vector3(t.X0 + (sx + 0.5f) * cell, b, t.Z0 + (sz + 0.5f) * cell);
+        if (best < 0) { Drip(new Vector3(centre.x, b + 0.004f, centre.z), new Vector3(0, 1, 0), ml); return; }
+        var dir = new Vector3(Dx[best], 0f, Dz[best]);
+        var lip = new Vector3(centre.x + Dx[best] * cell * 0.5f, b, centre.z + Dz[best] * cell * 0.5f);
+        SpillOver(lip, dir, ml);
+    }
+
+    private void SpillOver(Vector3 lip, Vector3 dir, float ml)
+    {
+        spillsSinceLog++;
+        // the face under the edge: look back at it from just beyond the edge, just below it
+        var from = new Vector3(lip.x + dir.x * 0.04f, lip.y - 0.008f, lip.z + dir.z * 0.04f);
+        if (Settings.WallBlood.Value &&
+            Physics.Raycast(from, new Vector3(-dir.x, 0f, -dir.z), out RaycastHit hit, 0.08f, bakeMask, QueryTriggerInteraction.Ignore))
+        {
+            var n = hit.normal;
+            if (n.y < 0.5f && n.y > -0.4f && n.x * dir.x + n.z * dir.z > 0.5f && !IsLoose(hit))
+            {
+                var pl = PlaneFor(hit.point, n);
+                if (pl != null)
+                {
+                    faceSpillsSinceLog++;
+                    // blood coming over an edge clings to the face and slides down it: lay it as
+                    // a streak from just under the lip downwards (longer the more there is), so
+                    // the run is continuous from the pool above and keeps building as it pours
+                    float len = Math.Clamp(0.03f + 0.08f * ml, 0.03f, 0.15f);
+                    // start right at the lip (the face was found 8 mm under it)
+                    var h = hit.point;
+                    var a = new Vector3(h.x + pl.V.x * 0.006f, h.y + pl.V.y * 0.006f, h.z + pl.V.z * 0.006f);
+                    var b = new Vector3(a.x - pl.V.x * len, a.y - pl.V.y * len, a.z - pl.V.z * len);
+                    RouteWallStreak(pl, a, b, ml);
+                    return;
+                }
+            }
+        }
+        // nothing under the edge to run down (an overhang, a thin top): it drips off
+        Drip(new Vector3(lip.x + dir.x * 0.006f, lip.y - 0.004f, lip.z + dir.z * 0.006f), dir, ml);
+    }
+
+    // Blood leaving an edge. Where a wall meets the floor it simply runs onto the floor fluid; from
+    // anywhere higher (a shelf, a ledge, a table's edge) it falls as one of the game's droplets
+    // and lands like any other drop.
+    private void Drip(Vector3 at, Vector3 away, float ml)
+    {
+        dripsSinceLog++;
+        drippedMlSinceLog += ml;
+        bool below = Physics.Raycast(at, Vector3.down, out RaycastHit hit, 4f, bakeMask, QueryTriggerInteraction.Ignore)
+                     && hit.normal.y > 0.5f;
+        if (below && at.y - hit.point.y < 0.05f)
+        {
+            var p = hit.point;
+            float hl = MathF.Sqrt(away.x * away.x + away.z * away.z);
+            if (hl > 1e-3f) p = new Vector3(p.x + away.x / hl * 0.01f, p.y, p.z + away.z / hl * 0.01f);
+            Route(p, ml);
+            return;
+        }
+        float d = Math.Clamp(MathF.Cbrt(6f * ml * 1e-6f / MathF.PI), 0.0015f, 0.006f);
+        var v = new Vector3(away.x * 0.05f, away.y * 0.05f - 0.05f, away.z * 0.05f);
+        if (FlyBudget() && Droplets.Launch(at, v, d, BloodDroplets.Kind.Drip, ml)) return;
+        if (below) Route(hit.point, ml);
+    }
+}

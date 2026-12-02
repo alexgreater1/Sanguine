@@ -1,0 +1,161 @@
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using HarmonyLib;
+
+namespace CarlFlow;
+
+[BepInPlugin(Guid, Name, Version)]
+public class Plugin : BasePlugin
+{
+    public const string Guid = "carlflow.bloodfluid";
+    public const string Name = "Sanguine";
+    public const string Version = "0.1.0";
+
+    internal static ManualLogSource L;
+    internal static string Folder;
+
+    public override void Load()
+    {
+        L = Log;
+        Folder = System.IO.Path.GetDirectoryName(typeof(Plugin).Assembly.Location);
+        Settings.Bind(Config);
+        if (!Settings.Enabled.Value)
+        {
+            L.LogInfo("Sanguine disabled in config; game blood unchanged.");
+            return;
+        }
+        var harmony = new Harmony(Guid);
+        try
+        {
+            harmony.PatchAll(typeof(Patches));
+            Droplets.Install(harmony);          // optional: flying splash droplets; failure only turns those off
+            GameHooks.Install(harmony);         // optional: wall hits the game handles itself
+            L.LogInfo($"Sanguine {Version} loaded from {Folder}");
+        }
+        catch (System.Exception e)
+        {
+            // Most likely a game update renamed the blood code. Leave the game exactly as it was.
+            try { harmony.UnpatchSelf(); } catch { }
+            L.LogError($"Sanguine could not hook this version of the game and is turned off; game blood unchanged. {e}");
+        }
+    }
+}
+
+internal static class Settings
+{
+    public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod;
+    public static ConfigEntry<string> BloodColor, Footprints;
+    public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame;
+    public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
+        ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
+        DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
+        PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick;
+
+    // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
+    // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
+    public static bool LinearColorSpace;
+
+    private static ConfigFile file;
+    private static System.DateTime lastWrite;
+    private static float checkTimer;
+
+    // Re-read the .cfg while the game runs, so look settings can be tuned live.
+    public static void ReloadIfChanged(float dt)
+    {
+        if (file == null || (checkTimer += dt) < 1f) return;
+        checkTimer = 0;
+        try
+        {
+            var t = System.IO.File.GetLastWriteTimeUtc(file.ConfigFilePath);
+            if (t == lastWrite) return;
+            lastWrite = t;
+            file.Reload();
+            Plugin.L.LogInfo("Sanguine: settings reloaded. " + LookSummary());
+        }
+        catch (System.IO.IOException) { lastWrite = default; /* file busy while being saved: try again next second */ }
+        catch (System.Exception e) { Plugin.L.LogWarning($"Sanguine: could not reload settings: {e.Message}"); }
+    }
+
+    public static string LookSummary() =>
+        $"Look: BloodColor={BloodColor.Value}, Brightness={Brightness.Value}, Shine={Shine.Value}, Variation={Variation.Value}";
+
+    // "#RRGGBB" (sRGB, as colour pickers show it) -> the shader's colour space
+    public static UnityEngine.Vector4 BloodColorForShader()
+    {
+        string s = (BloodColor.Value ?? "").Trim().TrimStart('#');
+        if (s.Length != 6 || !int.TryParse(s, System.Globalization.NumberStyles.HexNumber, null, out int v))
+            v = 0x570C12;
+        float Conv(int c)
+        {
+            float f = c / 255f;
+            if (!LinearColorSpace) return f;
+            return f <= 0.04045f ? f / 12.92f : (float)System.Math.Pow((f + 0.055f) / 1.055f, 2.4);
+        }
+        return new UnityEngine.Vector4(Conv((v >> 16) & 255), Conv((v >> 8) & 255), Conv(v & 255), 1);
+    }
+
+    public static void Bind(ConfigFile c)
+    {
+        Enabled = c.Bind("General", "Enabled", true, "Turn the fluid blood on or off.");
+        HideGamePools = c.Bind("General", "HideGamePools", true, "Hide the game's own flat blood pools (the fluid replaces them).");
+        DebugLog = c.Bind("General", "DebugLog", false, "Log tile, deposit and timing information every few seconds.");
+
+        AtlasSize = c.Bind("Quality", "AtlasSize", 2048, "Size of the simulation atlas in pixels (1024, 2048 or 4096). Max tiles = (AtlasSize/TileRes)^2. 2048 uses about 280 MB of video memory.");
+        TileRes = c.Bind("Quality", "TileRes", 128, "Cells across one tile (64, 128 or 256). Cell size = TileSize / TileRes.");
+        TileSize = c.Bind("Quality", "TileSize", 1.0f, "Width of one simulated floor tile in metres.");
+        BakeRaysPerFrame = c.Bind("Quality", "BakeRaysPerFrame", 4096, "Raycasts per frame used to scan the floor shape under new tiles.");
+        StepRate = c.Bind("Quality", "StepRate", 180f, "Simulation steps per second.");
+        MaxStepsPerFrame = c.Bind("Quality", "MaxStepsPerFrame", 6, "Cap on simulation steps in a single frame.");
+
+        Gravity = c.Bind("Fluid", "Gravity", 9.81f, "m/s^2.");
+        Thickness = c.Bind("Fluid", "Thickness", 4.0f, "How viscous (thick) blood is: flow is this many times slower than runny blood (1 = runny like early versions), thin films stick longer, and runs down slopes creep. Changes apply while the game is running.");
+        SpreadDepth = c.Bind("Fluid", "SpreadDepth", 0.0012f, "How deep (m) blood must be at a pool's edge before it creeps onto dry floor, like surface tension holding a real pool together. Higher = smaller, thicker pools; 0 = spreads into a thin film. Slopes overcome it, so runs still flow. Changes apply while the game is running.");
+        FlowDamping = c.Bind("Advanced", "FlowDamping", 120f, "How quickly flow loses momentum (1/s). High keeps the flow calm (no water-like waves). Flow speed is set by Thickness, not this.");
+        DragPush = c.Bind("Interaction", "DragPush", 1.0f, "How strongly bodies, props and the player push blood when they move through it, leaving smears (0 = off, 1 = blood moves with them, higher = exaggerated). Changes apply while the game is running.");
+        Splashes = c.Bind("Interaction", "Splashes", true, "Things hitting a pool hard throw droplets out of it. Changes apply while the game is running.");
+        FlyingDroplets = c.Bind("Interaction", "FlyingDroplets", true, "Splashes and big drops landing throw real airborne droplets (the game's own), which fly and land. Off = they are placed straight on the floor.");
+        // (Renamed from Interaction/CavityPooling, which older versions saved as true: that old
+        // entry is now ignored, so the unfinished feature is off for everyone who updates.)
+        CavityPooling = c.Bind("Experimental", "CavityPoolingUnfinished", false, "UNFINISHED, leave off: the pool can float above the wound or show up in the wrong place. Chest and abdominal wounds facing up fill with blood, which spills over when full or pours out when the body is turned; shots clean through drain out the exit instead. Changes apply while the game is running.");
+        Footprints = c.Bind("Interaction", "Footprints", "Auto", "Bloody footprints after the player steps in blood, fading over a dozen or so steps. Auto = cat paw prints when CARL Silly Cat is installed, shoe prints otherwise. Paws / Shoes = always that. Off = none. Changes apply while the game is running.");
+        CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
+        SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");
+        WallBlood = c.Bind("Walls", "WallBlood", true, "Blood that hits walls stays on them as fluid: small specks cling where they land, bigger splashes run down in streaks that thin out and stop, and blood that reaches the floor or a ledge drips down onto it. Changes apply while the game is running.");
+        WallStick = c.Bind("Walls", "WallStick", 0.0008f, "How deep (m) blood on a wall must gather before it runs down; thinner films and small drops cling. Lower = more and longer runs, higher = blood mostly stays where it lands. Changes apply while the game is running.");
+        Relief = c.Bind("Fluid", "Relief", 0.0006f, "Tiny unevenness of floors (m) that blood gathers and runs along, so pools get natural uneven shapes instead of circles. 0 = perfectly flat. Applies to newly wetted floor.");
+        YieldDepth = c.Bind("Fluid", "YieldDepth", 0.00004f, "Surface height difference between cells (m) needed before blood moves at all. Higher = pools stop spreading sooner.");
+        FrontDepth = c.Bind("Fluid", "FrontDepth", 0.0015f, "Depth (m) at which blood flows freely. Thinner films barely move.");
+        MobilityPower = c.Bind("Fluid", "MobilityPower", 1.5f, "How sharply thin films stop moving.");
+        ClotSeconds = c.Bind("Fluid", "ClotSeconds", 240f, "Seconds for blood to clot and stop flowing.");
+        Evaporation = c.Bind("Fluid", "Evaporation", 2e-7f, "Depth lost to evaporation (m/s).");
+        DryRate = c.Bind("Fluid", "DryRate", 1e-5f, "Extra drying (m/s) once clotted.");
+        StainPerWetting = c.Bind("Fluid", "StainPerWetting", 0.00004f, "Residue (m) left anywhere blood has flowed.");
+        OxidiseSeconds = c.Bind("Fluid", "OxidiseSeconds", 180f, "Seconds for fresh scarlet to darken to garnet.");
+
+        VolumeScale = c.Bind("Feed", "VolumeScale", 0.7f, "Multiplier on the millilitres the game deposits. Lower = smaller pools.");
+        SplatRadius = c.Bind("Feed", "SplatRadius", 0.003f, "Base radius (m) of a landing drop. Smaller = finer specks.");
+        SplatRadiusPerSqrtMl = c.Bind("Feed", "SplatRadiusPerSqrtMl", 0.007f, "Extra landing radius per sqrt(ml).");
+        SplatterVariation = c.Bind("Feed", "SplatterVariation", 1.0f, "How varied drops are: random sizes, and small satellite droplets thrown around each drop (0 = every drop exactly as the game reports it, 2 = very varied).");
+        SpawnEdgeDepth = c.Bind("Feed", "SpawnEdgeDepth", 0.0002f, "Depth (m) at a tile edge that makes the neighbouring tile appear.");
+
+        DepthExaggeration = c.Bind("Look", "DepthExaggeration", 1.0f, "Multiplier on PoolThickness. Changes apply while the game is running.");
+        PoolThickness = c.Bind("Look", "PoolThickness", 0.005f, "How thick a pool looks (m) once it has filled out, with a rounded rim where it meets the floor. Real pools are about 3 mm; a little more reads better from standing height. 0 = flat. Changes apply while the game is running.");
+        PoolRoundness = c.Bind("Look", "PoolRoundness", 0.0003f, "How quickly a pool's edge rises to full thickness (m of simulated depth). Lower = steeper, rounder bead-like rims; higher = gentler slopes. Changes apply while the game is running.");
+        // Default: the colour picked as "exactly right" in game (on-screen ~100,7,13), a touch richer.
+        // The surface shader keeps the colour mostly fixed, so this is close to the on-screen colour.
+        BloodColor = c.Bind("Look", "BloodColor", "#570C12", "Colour of fresh blood as #RRGGBB (like a colour picker shows it), close to how it looks on screen. Thin films, deep spots and drying blood are shaded from it. Changes apply while the game is running.");
+        Reflections = c.Bind("Look", "Reflections", 1.0f, "Mirror reflections of bodies, walls and props in wet blood, found on screen (0 = off: only the room's general reflection; saves a little performance). Needs the camera's depth texture, which Sanguine turns on. Changes apply while the game is running.");
+        FollowColorMod = c.Bind("Look", "FollowColorMod", true, "When CARL Blood Colors is installed, the fluid takes the blood colour picked there (presets, Rainbow, custom colours), live. Its Original preset keeps BloodColor. Changes apply while the game is running.");
+        LungFroth = c.Bind("Look", "LungFroth", 1.0f, "Frothy, pink oxygenated blood from lung and airway wounds (0 = off, 2 = very foamy). Changes apply while the game is running.");
+        Ripples = c.Bind("Look", "Ripples", 1.0f, "Soft ripples across pools when drops land or things move through them (0 = still surface, 2 = strong). Changes apply while the game is running.");
+        EdgeDetail = c.Bind("Look", "EdgeDetail", 1.0f, "How splashy and scalloped pool edges are (0 = smooth outlines). Changes apply while the game is running.");
+        Brightness = c.Bind("Look", "Brightness", 1.0f, "Multiplier on the blood colour. Lower = darker. Changes apply while the game is running.");
+        Shine = c.Bind("Look", "Shine", 0.6f, "How much wet blood shimmers: reflections of the room and small glints (0 = matte, 1 = very glossy). Changes apply while the game is running.");
+        Variation = c.Bind("Look", "Variation", 1.0f, "Natural variation across a pool: brighter thin films, darker deep spots, mottling, clots and ripples (0 = one flat colour). Changes apply while the game is running.");
+
+        file = c;
+        lastWrite = System.IO.File.Exists(c.ConfigFilePath) ? System.IO.File.GetLastWriteTimeUtc(c.ConfigFilePath) : default;
+    }
+}

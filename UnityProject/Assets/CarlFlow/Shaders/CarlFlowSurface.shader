@@ -1,0 +1,593 @@
+// CarlFlow blood surface (built-in render pipeline).
+// Each tile is a grid mesh with one point per simulation cell. The vertex shader lifts it onto
+// the scanned floor plus the pool's thickness; the fragment shader shades it like the game's
+// blood: solid saturated red with natural variation (brighter scarlet in thin films, darker
+// where deep, soft mottling, a few clots), a wet shimmer, and dark red once dry.
+//
+// Depth: pools are drawn from a smoothed copy of the simulated depth (_CFShowTex, made by the
+// sim's SHOW pass). Their thickness rises quickly from zero at the outline to PoolThickness
+// (~3 mm, like a real pool) and levels off, so a pool sits on the floor with a rounded rim,
+// and small drops become little beads.
+//
+// All texture reads are done by hand at cell centres and blended here: the hardware filter
+// was not blending the float textures, which gave every pool a cell-stepped, sawtooth outline.
+//
+// Lighting is a custom model on purpose:
+//  * The game's own blood is effectively unlit (the same on screen in every level), so most
+//    of the colour is a fixed base, with lighting only adding shading.
+//  * Unity's Standard model adds a blurred reflection of the room everywhere, which washed
+//    the blood into a grey film; here the room is reflected sharply and mostly at low angles.
+//  * Every tile is lit the same (no per-renderer lamps or probes), so there are no colour
+//    jumps at tile edges.
+Shader "Hidden/CarlFlow/Surface"
+{
+    Properties
+    {
+        _Lift ("Lift above floor (m)", Float) = 0.0008
+    }
+    SubShader
+    {
+        Tags { "RenderType"="Opaque" "Queue"="Geometry+20" "DisableBatching"="True" }
+        Offset -2, -2
+        // fades with CARL Blood Colors' opacity slider (alpha = _CFTint.w; 1 = solid, as before)
+        Blend SrcAlpha OneMinusSrcAlpha
+
+        // the screen as drawn so far (everything but the pools), for mirror reflections
+        GrabPass { "_CFGrab" }
+
+        CGPROGRAM
+        #pragma surface surf Blood vertex:vert addshadow noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap keepalpha
+        #pragma target 3.5
+        #include "UnityPBSLighting.cginc"
+
+        sampler2D _CFStateTex;   // x = depth, y = stain, z = age, w = oxidation
+        sampler2D _CFBedTex;     // r = surface height per cell (> 500 blocked, < -500 drop-off), g = wall offset
+        sampler2D _CFShowTex;    // smoothed depth (r) and residue (g), for drawing
+        sampler2D _CFWaveTex;    // visual ripples: x = surface offset (m)
+        float4 _CFRipple;        // x = ripple strength, y = edge detail
+        sampler2D _CFFrothTex;   // froth (oxygenated foam) fraction of the liquid
+        float4 _CFFrothLook;     // x = froth strength (0 = off)
+        float4 _CFAtlas;         // x = atlas px, y = 1/atlas px, z = tile res, w = tiles per row
+        float4 _CFLook;          // x = depth absorption /m, y = depth that reads fully wet, z = stain depth that reads fully dark
+        float4 _CFDepth;         // x = pool thickness (m), y = roundness (depth to reach ~63 % of it)
+        float4 _CFTint;          // x = brightness multiplier, y = shine (reflections + glints), z = variation
+        float4 _CFColor;         // rgb = fresh blood colour (linear), from the BloodColor setting
+        float4 _CFFluid;         // w = clot seconds (shimmer settles as blood clots)
+        float  _CFCell;          // cell size in metres
+        float4 _TileRect;        // xy = atlas uv of the tile's first texel corner, zw = atlas uv size of a tile
+        float4 _TileInfo;        // x = 1 on a wall tile: the mesh stands in the wall's plane (local x along the wall, y out of it, z up it)
+        float  _Lift;
+        float  _CFGridStep;      // spacing of the tile mesh's points in tile uv
+
+        #define WALL_THICK 0.4   // films on walls are drawn this much thinner than pools on floors
+        #define WALL_EDGE 1.0    // outline threshold on walls (higher made small drops vanish)
+        #define WALL_FROTH 0.6   // froth on walls clings in a flatter layer than heaps on floors
+
+        bool OnWall() { return _TileInfo.x > 0.5; }
+
+        sampler2D _CFGrab;                                  // GrabPass: the scene behind/around the pools
+        UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+        float4 _CFReflect;                                  // x = strength (0 = off), y = 1 if the camera has a depth texture
+
+        // Mirror reflection of the scene in wet blood, traced on screen: step along the reflected
+        // view ray (steps growing from 2.5 cm to ~4 m) until it passes just behind something drawn
+        // on screen (a body, a wall, a prop), refine, and show what is there. rgb = reflected
+        // colour, a = how sure (0 where nothing was found: the room's own reflection is used).
+        float4 ScreenReflection(float3 wpos, float3 nrm)
+        {
+            if (_CFReflect.x <= 0 || _CFReflect.y < 0.5) return 0;
+            float3 V = normalize(wpos - _WorldSpaceCameraPos);
+            float3 R = reflect(V, nrm);
+            if (R.y < -0.2 && !OnWall()) return 0;           // into the floor
+            float d0 = 0.0, d = 0.02;
+            bool found = false;
+            [loop] for (int i = 0; i < 20; i++)
+            {
+                d *= 1.32;
+                float4 cp = mul(UNITY_MATRIX_VP, float4(wpos + R * d, 1.0));
+                if (cp.w <= 0.02) break;
+                float2 uv = ComputeScreenPos(cp).xy / cp.w;
+                if (any(uv < 0.0) || any(uv > 1.0)) break;
+                float scene = LinearEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0, 0)));
+                float behind = cp.w - scene;
+                if (behind > 0.0 && behind < 0.04 + d * 0.3) { found = true; break; }
+                d0 = d;
+            }
+            if (!found) return 0;
+            // refine between the last step in front and the first step behind
+            float lo = d0, hi = d;
+            [unroll] for (int k = 0; k < 5; k++)
+            {
+                float mid = 0.5 * (lo + hi);
+                float4 cm = mul(UNITY_MATRIX_VP, float4(wpos + R * mid, 1.0));
+                float2 um = ComputeScreenPos(cm).xy / cm.w;
+                float sm = LinearEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(um, 0, 0)));
+                if (cm.w > sm) hi = mid; else lo = mid;
+            }
+            float4 ch = mul(UNITY_MATRIX_VP, float4(wpos + R * hi, 1.0));
+            float2 uvs = ComputeScreenPos(ch).xy / ch.w;
+            float4 gp = ComputeGrabScreenPos(ch);
+            float3 col = tex2Dlod(_CFGrab, float4(gp.xy / gp.w, 0, 0)).rgb;
+            // fade out towards the screen's edges and with distance, so reflections never cut off hard
+            float2 e = saturate(min(uvs, 1.0 - uvs) * 8.0);
+            float sure = e.x * e.y * (1.0 - saturate(hi / 4.0));
+            return float4(col, sure);
+        }
+
+        // position across the tile's own plane in metres (floors: world x, z; walls: along, up)
+        float2 PlanePos(float3 w)
+        {
+            return float2(dot(w, unity_ObjectToWorld._m00_m10_m20), dot(w, unity_ObjectToWorld._m02_m12_m22));
+        }
+
+        // cliff: 1 at a mesh point beside a sudden height jump (a step, a ledge, or a stale scan
+        // of a prop that has since moved). Triangles touching it are clipped where it exceeds
+        // 0.5, so the mesh never stretches into sheets between two heights.
+        struct Input { float2 tuv; float cliff; float3 worldPos; float3 viewDir; };
+
+        #define CLIFF_JUMP 0.015   // per mesh point (~1 cell): steeper than ~63 degrees
+        #define EDGE 1.0e-5        // smoothed depth at a pool's outline
+        #define STAIN_EDGE 1.6e-5  // smoothed residue at a trail's outline (~40 % of a wetted cell)
+        #define WET_DEPTH 3e-5     // below this smoothed depth it shades as residue, not liquid
+
+        // ---------------------------------------------------------------- sampling
+        float4 Fetch(sampler2D t, float2 cell)
+        {
+            return tex2Dlod(t, float4(_TileRect.xy + (cell + 0.5) * _CFAtlas.y, 0, 0));
+        }
+        // blended by hand between the 4 nearest cell centres, never outside the tile
+        float4 Bilin(sampler2D t, float2 tuv)
+        {
+            float R = _CFAtlas.z;
+            float2 c = clamp(tuv * R - 0.5, 0.0, R - 1.0);
+            float2 i0 = floor(c), f = c - i0, i1 = min(i0 + 1.0, R - 1.0);
+            float4 a = Fetch(t, i0), b = Fetch(t, float2(i1.x, i0.y));
+            float4 d = Fetch(t, float2(i0.x, i1.y)), e = Fetch(t, i1);
+            return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
+        }
+        // The surface under the blood at a cell. x = its height: floors = world height of the
+        // floor; walls = how far the wall's surface stands out from the tile's plane. y = the raw
+        // scan value (|y| > 500: blocked or a drop-off, no surface there).
+        float2 BedAt(float2 cell)
+        {
+            // g: floors = the floor's true height (the sim's bed, r, also carries the tiny Relief
+            // unevenness that shapes pool outlines; drawn on it, pools looked lumpy, like jelly,
+            // instead of having a level liquid top); walls = the surface's offset from the plane
+            float2 bg = Fetch(_CFBedTex, cell).rg;
+            return float2(bg.g, bg.r);
+        }
+        float2 BedNearest2(float2 tuv)
+        {
+            float R = _CFAtlas.z;
+            return BedAt(clamp(floor(tuv * R), 0.0, R - 1.0));
+        }
+        float BedNearest(float2 tuv) { return BedNearest2(tuv).y; }   // raw: tells surface from gaps
+        // surface height, smooth where all 4 cells are open; the nearest cell's beside walls and
+        // drops; the raw value (|v| > 500) where the nearest cell itself is not open
+        float BedSmooth(float2 tuv)
+        {
+            float R = _CFAtlas.z;
+            float2 c = clamp(tuv * R - 0.5, 0.0, R - 1.0);
+            float2 i0 = floor(c), f = c - i0, i1 = min(i0 + 1.0, R - 1.0);
+            float2 a = BedAt(i0), b = BedAt(float2(i1.x, i0.y));
+            float2 d = BedAt(float2(i0.x, i1.y)), e = BedAt(i1);
+            float smooth = lerp(lerp(a.x, b.x, f.x), lerp(d.x, e.x, f.x), f.y);
+            float2 nearest = BedNearest2(tuv);
+            if (abs(nearest.y) > 500.0) return nearest.y;
+            return max(max(abs(a.y), abs(b.y)), max(abs(d.y), abs(e.y))) > 500.0 ? nearest.x : smooth;
+        }
+
+        // thickness the surface is drawn at: zero at the outline, rising steeply, levelling off
+        // at the pool thickness: a short, rounded meniscus like surface tension gives real blood
+        // (it used to rise over 1-2 cm, a soft pillow-like bevel)
+        #define MENISCUS 2.6
+        float Disp(float c, float edge)
+        {
+            return _CFDepth.x * (1.0 - exp(-max(0.0, c - edge) * MENISCUS / _CFDepth.y));
+        }
+
+        // ---------------------------------------------------------------- noise
+        float Hash21(float2 p)
+        {
+            p = frac(p * float2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return frac(p.x * p.y);
+        }
+        float VNoise(float2 p)
+        {
+            float2 i = floor(p), f = frac(p);
+            float2 u = f * f * (3.0 - 2.0 * f);
+            return lerp(lerp(Hash21(i), Hash21(i + float2(1, 0)), u.x),
+                        lerp(Hash21(i + float2(0, 1)), Hash21(i + 1.0), u.x), u.y);
+        }
+        float Fbm(float2 p)    // ~0..1
+        {
+            float s = 0.0, a = 0.5;
+            [unroll] for (int k = 0; k < 3; k++) { s += a * VNoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+            return s / 0.875;
+        }
+
+        // Cellular pattern for froth: x = distance to the nearest bubble centre, y = to the second
+        // nearest (y - x is small on the walls between bubbles), zw = offset from the nearest
+        // centre (used to dome each bubble so it catches its own glint). In cell units.
+        float2 Hash22(float2 p)
+        {
+            float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+            p3 += dot(p3, p3.yzx + 33.33);
+            return frac((p3.xx + p3.yz) * p3.zy);
+        }
+        // One layer of scattered, separate spherical bubbles. Each cell of size cellM holds a
+        // bubble with probability `density`, at a random spot with a random radius. Returns
+        // x = height of the tallest bubble here (m), yz = its surface slope (dh/dx, dh/dz),
+        // w = 1 on a bubble; outside one, w goes from 0 (right at a bubble's foot: its contact
+        // shadow) up to 1 (open liquid). Height/edge ratio of the bubble is in `rim` (1 = top).
+        float4 BubbleLayer(float2 wp, float cellM, float density, float seed, out float rim)
+        {
+            float2 x = wp / cellM;
+            float2 n = floor(x);
+            float bestH = 0, bestR = 1;
+            float2 bestD = 0;
+            float near = 1;
+            [unroll] for (int j = -1; j <= 1; j++)
+            {
+                [unroll] for (int i = -1; i <= 1; i++)
+                {
+                    float2 g = n + float2(i, j);
+                    if (Hash21(g + seed * 3.17) > density) continue;
+                    float2 c = g + 0.15 + 0.7 * Hash22(g + seed);
+                    float r = lerp(0.3, 0.55, Hash21(g * 1.31 + seed));
+                    float2 d = x - c;
+                    float dd = dot(d, d);
+                    float q = r * r - dd;
+                    if (q > 0)
+                    {
+                        float h = sqrt(q);
+                        if (h > bestH) { bestH = h; bestD = d; bestR = r; }
+                    }
+                    else near = min(near, saturate((sqrt(dd) - r) / (0.35 * r)));
+                }
+            }
+            rim = bestH > 0 ? bestH / bestR : 0;
+            float2 slope = bestH > 0 ? clamp(-bestD / max(bestH, 0.08), -3.0, 3.0) : 0;
+            return float4(bestH * cellM, slope, bestH > 0 ? 1 : near);
+        }
+
+        float4 Bubbles(float2 x)
+        {
+            float2 n = floor(x), f = frac(x);
+            float F1 = 8.0, F2 = 8.0;
+            float2 off = 0;
+            [unroll] for (int j = -1; j <= 1; j++)
+            {
+                [unroll] for (int i = -1; i <= 1; i++)
+                {
+                    float2 g = float2(i, j);
+                    float2 r = g + Hash22(n + g) * 0.85 + 0.075 - f;
+                    float d = dot(r, r);
+                    if (d < F1) { F2 = F1; F1 = d; off = r; }
+                    else if (d < F2) F2 = d;
+                }
+            }
+            return float4(sqrt(F1), sqrt(F2), off);
+        }
+
+        // Where exactly a pool's outline falls varies across the floor (~2 cm scallops and ~6 mm
+        // jags), like blood's edge catching on a real surface, so pools get splashy, scalloped
+        // outlines instead of smooth blobs. Thin edges move most; deep pools are unaffected.
+        float EdgeAt(float2 wp)
+        {
+            float en = Fbm(wp * 55.0 + 5.3) * 0.65 + Fbm(wp * 170.0 + 9.1) * 0.35;
+            return EDGE * lerp(1.0, lerp(0.3, 3.4, en), _CFRipple.y);
+        }
+
+        // Froth gathers in islands rather than covering a pool: where the froth fraction is high
+        // enough and a ~6 cm clump pattern allows (more of it close to the wound, where the
+        // fraction is highest). 0..1.
+        float FrothMask(float2 wp, float fr)
+        {
+            if (fr <= 0.001) return 0;
+            float clump = Fbm(wp * 16.0 + 41.7);
+            return smoothstep(0.12, 0.4, fr) * smoothstep(0.55, 0.78, clump + fr * 0.3);
+        }
+        // froth heaps up into lumpy mounds, up to ~1.3x the pool's thickness above it
+        float FrothHeight(float2 wp, float fr)
+        {
+            float m = FrothMask(wp, fr);
+            float lumps = 0.75 + 0.5 * Fbm(wp * 40.0 + 3.1);
+            return _CFDepth.x * 1.1 * pow(m, 0.7) * lumps;
+        }
+        float FrothAmount(float2 tuv) { return Bilin(_CFFrothTex, tuv).r * _CFFrothLook.x; }
+
+        // height of the drawn surface (floor + rounded pool profile + froth mounds; on walls,
+        // out of the wall's plane: its surface + a thinner film)
+        float SurfaceY(float2 tuv, float fallback, float edge, float2 wp)
+        {
+            float b = BedSmooth(tuv);
+            if (abs(b) > 500.0) return fallback;
+            float cv = Bilin(_CFShowTex, tuv).r;
+            bool wallT = OnWall();
+            float y = b + Disp(cv, edge) * (wallT ? WALL_THICK : 1.0);
+            if (_CFFrothLook.x > 0) y += FrothHeight(wp, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
+            return y;
+        }
+
+        // ---------------------------------------------------------------- lighting
+        // s.Albedo is the blood colour; s.Gloss carries the per-pixel shine (0..1).
+        half4 LightingBlood(SurfaceOutput s, half3 viewDir, UnityGI gi)
+        {
+            half3 n = s.Normal;
+            half3 L = gi.light.dir;
+            half3 Lc = gi.light.color;
+
+            half4 c;
+            c.rgb = s.Albedo * 0.3 * Lc * saturate(dot(n, L));
+
+            #if defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_LIGHT_FUNCTION_APPLY_INDIRECT)
+            // base: about 1x the colour in a normally lit room, a little darker in dim ones
+            half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
+            c.rgb += s.Albedo * (0.75 + 0.25 * amb);
+
+            // no direct light reaches the pools here: a soft light above stands in for glints
+            if (dot(Lc, half3(0.3, 0.59, 0.11)) < 0.01)
+            {
+                L = normalize(half3(0.25, 1.0, 0.35));
+                Lc = gi.indirect.diffuse * 1.6 + 0.15;
+            }
+
+            // sharp reflection of the room, strong only at low angles (Fresnel, F0 of a liquid)
+            half nv = saturate(dot(n, viewDir));
+            half F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+            // (s.Specular: how much of it is left to the room's probe; the rest was found on
+            // screen and is already added as Emission, see ScreenReflection)
+            c.rgb += gi.indirect.specular * min(F * 1.4, 0.65) * s.Gloss * s.Specular;
+            #endif
+
+            // soft wet glint on top
+            half nh = saturate(dot(n, normalize(L + viewDir)));
+            c.rgb += Lc * (pow(nh, 120.0) * 0.9 + pow(nh, 20.0) * 0.08) * s.Gloss;
+
+            c.a = s.Alpha;
+            return c;
+        }
+
+        inline void LightingBlood_GI(SurfaceOutput s, UnityGIInput data, inout UnityGI gi)
+        {
+            Unity_GlossyEnvironmentData g = UnityGlossyEnvironmentSetup(0.93, data.worldViewDir, s.Normal, half3(0.02, 0.02, 0.02));
+            gi = UnityGlobalIllumination(data, 1.0, s.Normal, g);
+        }
+
+        // ---------------------------------------------------------------- geometry
+        void vert(inout appdata_full v, out Input o)
+        {
+            UNITY_INITIALIZE_OUTPUT(Input, o);
+            float2 tuv = v.texcoord.xy;
+            o.tuv = tuv;
+            bool wallT = OnWall();
+            float b = BedSmooth(tuv);
+            // floors: heights are world heights; walls: distances out of the tile's plane (local y)
+            float objY = wallT ? 0.0 : unity_ObjectToWorld._m13;
+            float2 wpv = PlanePos(mul(unity_ObjectToWorld, float4(v.vertex.xyz, 1.0)).xyz);
+            float y = objY;
+            if (abs(b) < 500.0)
+            {
+                float cv = Bilin(_CFShowTex, tuv).r;
+                float dsp = Disp(cv, EdgeAt(wpv) * (wallT ? WALL_EDGE : 1.0)) * (wallT ? WALL_THICK : 1.0);
+                // froth heaps up into mounds on top of the blood
+                if (_CFFrothLook.x > 0) dsp += FrothHeight(wpv, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
+                y = b + dsp + _Lift;
+            }
+            v.vertex.y = y - objY;
+
+            // compare the surface with the 8 neighbouring mesh points (inside this tile)
+            float cliff = abs(b) < 500.0 ? 0.0 : 1.0;
+            float gs = _CFGridStep;
+            float2 st[8] = { float2(gs, 0), float2(-gs, 0), float2(0, gs), float2(0, -gs),
+                             float2(gs, gs), float2(-gs, -gs), float2(gs, -gs), float2(-gs, gs) };
+            [unroll] for (int k = 0; k < 8; k++)
+            {
+                float2 nt = tuv + st[k];
+                if (any(nt < -0.01) || any(nt > 1.01)) continue;
+                float2 bn = BedNearest2(nt);
+                // On walls a gap beside a cell (past a face's top edge, below it) can't stretch
+                // the mesh (gaps sit on the plane), and the pixels over it are clipped anyway, so
+                // blood is drawn right up to the edge, meeting the pool spilling over it.
+                if (abs(bn.y) > 500.0) { if (!wallT) cliff = 1.0; }
+                else if (abs(bn.x - b) > CLIFF_JUMP) cliff = 1.0;
+            }
+            o.cliff = cliff;
+            v.normal = float3(0, 1, 0);
+            v.tangent = float4(1, 0, 0, 1);
+        }
+
+        // ---------------------------------------------------------------- surface
+        void surf(Input IN, inout SurfaceOutput o)
+        {
+            float2 tuv = IN.tuv;
+            bool wallT = OnWall();
+            float2 bed2 = BedNearest2(tuv);
+            clip(500.0 - abs(bed2.y));
+            clip(0.5 - IN.cliff);
+            // safety net: never draw blood on a stretch of mesh tilted more than ~63 degrees from
+            // its tile (floors: from level; walls: from the wall's plane)
+            float3 gn = normalize(cross(ddy(IN.worldPos), ddx(IN.worldPos)));
+            clip(abs(dot(gn, normalize(unity_ObjectToWorld._m01_m11_m21))) - 0.45);
+
+            float4 s = Bilin(_CFStateTex, tuv);
+            float2 sm = Bilin(_CFShowTex, tuv).rg;       // smoothed depth and residue: smooth outlines
+            float c = sm.x;
+            float stain = sm.y;
+            float2 wp = PlanePos(IN.worldPos);
+            float edge0 = EdgeAt(wp);                    // scalloped, splashy outline
+            float edge = edge0 * (wallT ? WALL_EDGE : 1.0);
+            // walls: a trail or a dried speck is only a cell or two wide, so its stain shows from
+            // much less residue (it vanished before)
+            clip(max(c - edge, stain - STAIN_EDGE * (edge0 / EDGE) * (wallT ? 0.3 : 1.0)));
+            float bed = bed2.x;
+
+            float wet = saturate(c / WET_DEPTH);
+            float fresh01 = 1.0 - saturate(s.z / max(_CFFluid.w, 1.0));   // 1 = just spilled, 0 = clotted
+            float var = _CFTint.z;
+
+            // normal from the drawn surface (floor + rounded pool profile), one cell each way
+            float tc = 1.0 / _CFAtlas.z;
+            float cw = _CFCell;
+            float Hc = SurfaceY(tuv, bed, edge, wp);
+            float hl = SurfaceY(tuv - float2(tc, 0), Hc, edge, wp - float2(cw, 0));
+            float hr = SurfaceY(tuv + float2(tc, 0), Hc, edge, wp + float2(cw, 0));
+            float hd = SurfaceY(tuv - float2(0, tc), Hc, edge, wp - float2(0, cw));
+            float hu = SurfaceY(tuv + float2(0, tc), Hc, edge, wp + float2(0, cw));
+            float dx = clamp((hr - hl) / (2.0 * _CFCell), -2.0, 2.0);
+            float dz = clamp((hu - hd) / (2.0 * _CFCell), -2.0, 2.0);
+
+            // ripples from drops landing and things moving through the pool (visual only)
+            float rg = 10.0 * _CFRipple.x * wet / (2.0 * _CFCell);
+            dx += (Bilin(_CFWaveTex, tuv + float2(tc, 0)).x - Bilin(_CFWaveTex, tuv - float2(tc, 0)).x) * rg;
+            dz += (Bilin(_CFWaveTex, tuv + float2(0, tc)).x - Bilin(_CFWaveTex, tuv - float2(0, tc)).x) * rg;
+
+            // a very gentle, broad undulation on wet blood so reflections and glints drift across
+            // it (kept small: a liquid's top is close to a mirror)
+            float2 rp = wp * 12.0 + float2(0.6, 0.4) * _Time.y * 0.12 * fresh01;
+            const float e = 0.35;
+            float rx = Fbm(rp + float2(e, 0)) - Fbm(rp - float2(e, 0));
+            float rz = Fbm(rp + float2(0, e)) - Fbm(rp - float2(0, e));
+            float ripple = 0.025 * wet * var;
+            dx += rx * ripple;
+            dz += rz * ripple;
+
+            // Froth (oxygenated foam from lung and airway wounds): islands of foam heaped into
+            // mounds (the mesh itself is raised there, see FrothHeight), made of ~2.5 mm and
+            // ~8 mm bubbles. Bubbles are drawn with parallax, so their tops stand up from the
+            // surface as you move, are domed so each catches its own glint, and are shaded dark
+            // in the crevices between them.
+            float froth = 0;
+            float onBubble = 0, bubbleRim = 0, openLiquid = 1;
+            if (_CFFrothLook.x > 0)
+            {
+                froth = FrothMask(wp, FrothAmount(tuv) * wet);
+                if (froth > 0.001)
+                {
+                    // view direction across the floor (tangent frame: x = world x, y = world -z)
+                    float3 vt = normalize(IN.viewDir);
+                    float2 vw = float2(vt.x, -vt.y) / max(vt.z, 0.25);
+                    // Two layers of separate round bubbles: scattered large ones (~3-5 mm across)
+                    // and fewer small ones in some of the gaps; the taller one wins. Parallax:
+                    // look again where the bubble's top would appear from this angle, so tops
+                    // stand up off the surface.
+                    float r1, r2;
+                    float4 L = BubbleLayer(wp, 0.0085, 0.5 * froth + 0.1, 3.7, r1);
+                    float4 Sm = BubbleLayer(wp, 0.004, 0.25 * froth, 9.1, r2);
+                    float h0 = max(L.x, Sm.x);
+                    float2 wpp = wp + vw * h0 * 0.9;
+                    L = BubbleLayer(wpp, 0.0085, 0.5 * froth + 0.1, 3.7, r1);
+                    Sm = BubbleLayer(wpp, 0.004, 0.25 * froth, 9.1, r2);
+                    bool big = L.x >= Sm.x;
+                    float4 B = big ? L : Sm;
+                    bubbleRim = big ? r1 : r2;
+                    onBubble = (B.x > 0 ? 1 : 0) * froth;
+                    openLiquid = min(L.w, Sm.w);
+                    // a sphere's slope: steep at its edge, flat on top
+                    dx += B.y * onBubble;
+                    dz += B.z * onBubble;
+                }
+            }
+
+            float3 nW = normalize(float3(-dx, 1.0, -dz));
+            // tangent frame of the mesh: T = +x, B = -z, N = +y
+            o.Normal = normalize(float3(nW.x, -nW.z, nW.y));
+
+            // colour: thin films are a brighter scarlet, deep pools a darker red, a little
+            // darker as it oxidises; soft mottling and a few clots once it starts to clot
+            float3 base = _CFColor.rgb;
+            float thinFilm = 1.0 - saturate(c / 0.0007);
+            float deepness = saturate((c - 0.0012) / 0.003);
+            // (thin films a brighter, still saturated red; leaning pink read as watery)
+            float3 fresh = base * lerp(1.0, float3(1.25, 1.25, 1.2), thinFilm * var);
+            fresh *= lerp(1.0, 0.78, deepness * var);
+
+            // Darker further into a pool: light passes through less blood near the rim than in
+            // the middle. How far inside this point is: how much of a ring of points around it at
+            // ~2, ~5 and ~11 cm is also covered by pool. The rim keeps the base colour; the middle
+            // of a big pool is a deep, dark red.
+            float nearRim = 0;                           // 1 right at a pool's edge, 0 a few cm in
+            {
+                float Rr = _CFAtlas.z;
+                float2 cc = tuv * Rr;
+                float inside = 0, inside0 = 0;
+                [unroll] for (int ring = 0; ring < 3; ring++)
+                {
+                    float rad = ring == 0 ? 2.5 : (ring == 1 ? 6.5 : 14.0);       // cells
+                    [unroll] for (int k = 0; k < 6; k++)
+                    {
+                        float a = k * 1.0472 + ring * 0.5236;
+                        float2 q = clamp(floor(cc + float2(cos(a), sin(a)) * rad), 0.0, Rr - 1.0);
+                        float w = saturate(Fetch(_CFShowTex, q).r / 4e-4);
+                        inside += w;
+                        if (ring == 0) inside0 += w;
+                    }
+                }
+                // a long, even ramp from the rim inwards, and a gentler darkest
+                float interior = saturate((inside / 18.0 - 0.15) / 0.85) * wet;
+                fresh *= lerp(1.0, 0.74, interior * saturate(var));
+                nearRim = 1.0 - smoothstep(0.55, 1.0, inside0 / 6.0);
+            }
+            fresh *= lerp(1.0, 0.88, s.w);
+
+            // A pool dries from its edge in: as it ages, a darker, browner, matte ring forms
+            // round its rim while the middle stays wet and glossy (the "coffee ring" of real
+            // blood pools).
+            float rimDry = saturate(s.z / max(_CFFluid.w * 0.6, 1.0)) * nearRim * wet * saturate(var);
+            fresh = lerp(fresh, fresh * float3(0.58, 0.5, 0.46), 0.75 * rimDry);
+
+            float mottle = Fbm(wp * 5.0 + 3.7);
+            float speck = smoothstep(0.72, 0.86, Fbm(wp * 30.0 + 11.3)) * (1.0 - fresh01);
+            float tone = lerp(1.0, lerp(0.93, 1.05, mottle) * (1.0 - 0.2 * speck), var);
+
+            // stains stay a dark red like the game's own blood marks, darker as they build up
+            float sk = saturate(stain / _CFLook.z);
+            float3 dried = lerp(base * float3(0.75, 1.3, 1.0), base * float3(0.4, 0.7, 0.5), sk);
+
+            // the rounded rim catches a little more light, like the edge of a real pool
+            float rim = 1.0 - saturate(Disp(c, edge) / max(_CFDepth.x, 1e-6));
+
+            o.Albedo = lerp(dried, fresh, wet) * tone * _CFTint.x;
+            o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.6 * rim * wet)
+                    * lerp(1.0, 0.35, rimDry);
+
+            // Mirror reflection of what is around the pool (bodies, walls, props), strongest at
+            // low angles like any liquid; where nothing on screen is found, the room's reflection
+            // (in the lighting) takes over.
+            float3 nWorld = normalize(mul((float3x3)unity_ObjectToWorld, nW));
+            float4 refl = ScreenReflection(IN.worldPos, nWorld);
+            float3 toEye = normalize(_WorldSpaceCameraPos - IN.worldPos);
+            float Fr = 0.02 + 0.98 * pow(1.0 - saturate(dot(nWorld, toEye)), 5.0);
+            float reflW = min(Fr * 1.4, 0.65) * o.Gloss * _CFReflect.x * wet * refl.a;
+            o.Emission = refl.rgb * reflW;
+            o.Specular = 1.0 - saturate(refl.a * _CFReflect.x * wet);     // the probe's share
+
+            if (froth > 0.001)
+            {
+                // Each bubble is a thin film of oxygenated blood: you see the darker blood through
+                // its middle and more film (a lighter pink) towards its rim. The liquid around the
+                // bubbles takes a slight pink tint and a soft contact shadow at each bubble's foot.
+                float3 frothCol = saturate(base * float3(1.9, 3.2, 2.9) + float3(0.10, 0.04, 0.05)) * _CFTint.x;
+                float edgeLook = pow(1.0 - bubbleRim, 1.5);                 // 0 on top, 1 at the rim
+                float3 bubbleCol = lerp(base * 1.15 * _CFTint.x, frothCol * 1.1, 0.25 + 0.75 * edgeLook);
+                float3 between = lerp(o.Albedo, frothCol * 0.75, 0.35 * froth) * lerp(0.55, 1.0, openLiquid);
+                o.Albedo = lerp(between, bubbleCol, onBubble);
+                o.Gloss = lerp(o.Gloss, _CFTint.y * 1.8, onBubble);        // one sharp glint per bubble
+            }
+            // Blood is nearly opaque even when thin: only the very edge of a pool or smear (the
+            // last fraction of a millimetre) lets a little of the floor through. (A stronger,
+            // wider see-through made it look like red-tinted water.) Wall films stay solid.
+            float film = lerp(wallT ? 0.92 : 0.8, 1.0, saturate(c / 0.00025));
+            float see = lerp(wallT ? 0.96 : 0.92, film, wet);
+            if (froth > 0.001) see = lerp(see, 1.0, froth);
+            o.Alpha = saturate(_CFTint.w) * see;
+            // neighbouring tiles overlap by half a cell so no seam shows; where blood is see-through
+            // that strip would be drawn twice (a faint line), so there each tile stops at its edge
+            if (o.Alpha < 0.999) clip(0.0005 - max(max(-tuv.x, -tuv.y), max(tuv.x - 1.0, tuv.y - 1.0)));
+        }
+        ENDCG
+    }
+    FallBack Off
+}

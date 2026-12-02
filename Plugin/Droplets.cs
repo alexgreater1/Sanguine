@@ -1,0 +1,133 @@
+using System;
+using HarmonyLib;
+using ImpactLab;
+using UnityEngine;
+
+namespace CarlFlow;
+
+/// <summary>
+/// Launches real airborne blood droplets through the game's own droplet system
+/// (BloodDroplets.Emit): the game draws them in flight, and when they land they come back
+/// into the fluid through BloodPools.Deposit like any other blood.
+///
+/// Emit takes several parameters whose meaning is not documented (source, life, ahead, sat,
+/// tag, part), so rather than guess, a Harmony prefix records the values the game itself last
+/// used for each kind of drop, plus its volume-per-diameter^3 (so volumes come out in the
+/// game's own units), and CarlFlow reuses them.
+/// </summary>
+internal static class Droplets
+{
+    private struct Rec
+    {
+        public bool Valid;
+        public int Source;
+        public float Life, Ahead, Sat, VolPerD3;
+        public short Tag;
+        public sbyte Part;
+    }
+
+    private static readonly Rec[] recs = new Rec[8];
+    private static readonly bool[] logged = new bool[8];
+    private static bool own, broken, installed;
+    internal static int Launched;
+
+    internal static void Install(Harmony harmony)
+    {
+        try
+        {
+            var m = AccessTools.Method(typeof(BloodDroplets), nameof(BloodDroplets.Emit));
+            if (m == null) throw new MissingMethodException("BloodDroplets.Emit");
+            harmony.Patch(m, prefix: new HarmonyMethod(typeof(Droplets), nameof(EmitPrefix)));
+            installed = true;
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning($"Sanguine: cannot use the game's droplets, so splashes land as spots instead of flying: {e.Message}");
+        }
+    }
+
+    // Names must match BloodDroplets.Emit's parameters. Returning false skips the game's droplet:
+    // used when a wound's cavity is collecting blood and keeps that droplet inside instead.
+    private static bool EmitPrefix(Vector3 position, Vector3 velocity, float diameter, float volume,
+        BloodDroplets.Kind kind, int source, float life, float ahead, float sat, short tag, sbyte part)
+    {
+        if (own) return true;
+        try
+        {
+            if (FlowCore.OnGameDrop(position, velocity, volume, kind, source)) return false;
+        }
+        catch { /* never disturb the game's own droplets */ }
+        try
+        {
+            // the game's hidden pools overflowing: Sanguine's fluid already pours that blood over the edge
+            if (FlowCore.IsPoolOverflowDrop(position, velocity, kind)) return false;
+        }
+        catch { /* never disturb the game's own droplets */ }
+        try { FlowCore.TrackDrop(position, velocity, volume); }   // to catch it if it hits a wall
+        catch { /* never disturb the game's own droplets */ }
+        try
+        {
+            int k = (int)kind;
+            if (k < 0 || k >= recs.Length) return true;
+            float d3 = diameter * diameter * diameter;
+            if (d3 <= 0f || volume <= 0f) return true;
+            recs[k] = new Rec
+            {
+                Valid = true, Source = source, Life = life, Ahead = ahead, Sat = sat,
+                Tag = tag, Part = part, VolPerD3 = volume / d3
+            };
+            if (!logged[k] && Settings.DebugLog.Value)
+            {
+                logged[k] = true;
+                Plugin.L.LogInfo($"Sanguine: game droplet {kind}: diameter {diameter * 1000f:0.##} mm, volume {volume:0.#####}, " +
+                                 $"speed {velocity.magnitude:0.##} m/s, source {source}, life {life:0.##}, ahead {ahead:0.###}, sat {sat:0.###}, tag {tag}, part {part}");
+            }
+        }
+        catch { /* never disturb the game's own droplets */ }
+        return true;
+    }
+
+    internal static bool Available
+    {
+        get
+        {
+            if (!installed || broken || !Settings.FlyingDroplets.Value) return false;
+            foreach (var r in recs) if (r.Valid) return true;
+            return false;
+        }
+    }
+
+    /// Throws one droplet. Returns false if it could not (then place the blood directly).
+    /// volumeMl: how much blood it carries (default: a sphere of that diameter, in the game's units).
+    internal static bool Launch(Vector3 pos, Vector3 vel, float diameter, BloodDroplets.Kind prefer, float volumeMl = -1f)
+    {
+        if (!Available) return false;
+        int k = (int)prefer;
+        if (k < 0 || k >= recs.Length || !recs[k].Valid)
+        {
+            k = -1;
+            for (int i = 0; i < recs.Length; i++) if (recs[i].Valid) { k = i; break; }
+            if (k < 0) return false;
+        }
+        var fx = LabEffects.Live;
+        var drops = fx != null ? fx.Droplets : null;
+        if (drops == null) return false;
+
+        var r = recs[k];
+        float vol = volumeMl > 0f ? volumeMl : r.VolPerD3 * diameter * diameter * diameter;
+        own = true;
+        try
+        {
+            bool ok = drops.Emit(pos, vel, diameter, vol, (BloodDroplets.Kind)(byte)k, r.Source, r.Life, r.Ahead, r.Sat, r.Tag, r.Part);
+            if (ok) Launched++;
+            return ok;
+        }
+        catch (Exception e)
+        {
+            broken = true;
+            Plugin.L.LogWarning($"Sanguine: launching game droplets failed, splashes land as spots instead: {e.Message}");
+            return false;
+        }
+        finally { own = false; }
+    }
+}
