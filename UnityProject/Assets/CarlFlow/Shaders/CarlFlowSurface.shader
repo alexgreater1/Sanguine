@@ -181,6 +181,15 @@ Shader "Hidden/CarlFlow/Surface"
         // at the pool thickness: a short, rounded meniscus like surface tension gives real blood
         // (it used to rise over 1-2 cm, a soft pillow-like bevel)
         #define MENISCUS 2.6
+
+        // Ceilings: where blood gathers deep enough it bulges down into a hanging drop, rounder
+        // and fuller the closer it is to falling (the plugin drops it at ~0.7 mm of sim depth).
+        float Bead(float c)
+        {
+            if (_TileInfo.y < 0.5) return 0;
+            float b = smoothstep(0.00035, 0.0009, c);
+            return _CFDepth.x * 0.9 * b * b * (3.0 - 2.0 * b);
+        }
         float Disp(float c, float edge)
         {
             return _CFDepth.x * (1.0 - exp(-max(0.0, c - edge) * MENISCUS / _CFDepth.y));
@@ -306,7 +315,7 @@ Shader "Hidden/CarlFlow/Surface"
             if (abs(b) > 500.0) return fallback;
             float cv = Bilin(_CFShowTex, tuv).r;
             bool wallT = OnWall();
-            float y = b + Disp(cv, edge) * (wallT ? WALL_THICK : 1.0);
+            float y = b + Disp(cv, edge) * (wallT ? WALL_THICK : 1.0) + Bead(cv);
             if (_CFFrothLook.x > 0) y += FrothHeight(wp, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
             return y;
         }
@@ -371,7 +380,7 @@ Shader "Hidden/CarlFlow/Surface"
             if (abs(b) < 500.0)
             {
                 float cv = Bilin(_CFShowTex, tuv).r;
-                float dsp = Disp(cv, EdgeAt(wpv) * (wallT ? WALL_EDGE : 1.0)) * (wallT ? WALL_THICK : 1.0);
+                float dsp = Disp(cv, EdgeAt(wpv) * (wallT ? WALL_EDGE : 1.0)) * (wallT ? WALL_THICK : 1.0) + Bead(cv);
                 // froth heaps up into mounds on top of the blood
                 if (_CFFrothLook.x > 0) dsp += FrothHeight(wpv, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
                 y = b + dsp + _Lift;

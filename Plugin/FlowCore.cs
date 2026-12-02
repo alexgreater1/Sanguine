@@ -27,6 +27,7 @@ internal sealed class Tile
     // A wall tile lies in a wall's plane: Origin is its corner, U runs along the wall, V up it
     // and N out of it; its cells are (U, V) instead of (x, z). Floors: U = +x, V = +z, N = up.
     public bool IsWall;
+    public bool IsCeiling;                             // a wall tile facing down: blood hangs in drops and drips
     public WallPlane Plane;
     public Vector3 Origin, U = new(1, 0, 0), V = new(0, 0, 1), N = new(0, 1, 0);
 
@@ -114,9 +115,11 @@ internal sealed partial class FlowCore
     internal static void QueueDeposit(Vector3 point, Vector3 normal, Collider surface, float ml)
     {
         if (failed || ml <= 0f || float.IsNaN(ml)) return;
-        // floors and ramps; walls and steep slopes (normal.y < 0.5) run as wall fluid; ceilings not yet
+        // floors and ramps; walls and steep slopes (normal.y < 0.5) run as wall fluid; ceilings and
+        // undersides (normal.y < -0.4) hang in drops and drip
         bool wall = normal.y < 0.5f;
-        if (wall && (normal.y < -0.4f || !Settings.WallBlood.Value)) return;
+        if (wall && !Settings.WallBlood.Value) return;
+        if (normal.y < -0.4f && !Settings.CeilingBlood.Value) return;
         if (surface != null)
         {
             int layer = surface.gameObject.layer;
@@ -417,17 +420,18 @@ internal sealed partial class FlowCore
         BakeStep();
         Simulate();
         ProcessDrains();
+        ProcessCeilingDrips();
 
         if (Settings.DebugLog.Value && (logTimer += Time.unscaledDeltaTime) > 5f)
         {
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, wound openings {cavities.Count} (new {openingsSinceLog}, holding {HoldingCount()}, fullest {MaxFill():0.#} ml), drips kept in wounds {capturedSinceLog}, spill drops {spillDropsSinceLog}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, wound openings {cavities.Count} (new {openingsSinceLog}, holding {HoldingCount()}, fullest {MaxFill():0.#} ml), drips kept in wounds {capturedSinceLog}, spill drops {spillDropsSinceLog}");
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0;
             capturedSinceLog = spillDropsSinceLog = openingsSinceLog = 0;
-            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = 0;
+            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingDripsSinceLog = 0;
             drippedMlSinceLog = 0f;
             Droplets.Launched = 0;
             stepsSinceLog = 0;
@@ -622,6 +626,8 @@ internal sealed partial class FlowCore
         flights.Clear();
         launched.Clear();
         limbs.Clear();
+        ceilingDrips.Clear();
+        if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         bakeQueue.Clear();
@@ -974,7 +980,7 @@ internal sealed partial class FlowCore
         int tx = t.Index % T, tz = t.Index / T;
         mpb.Clear();
         mpb.SetVector("_TileRect", new Vector4(tx * R * invA, tz * R * invA, R * invA, R * invA));
-        mpb.SetVector("_TileInfo", new Vector4(t.IsWall ? 1f : 0f, 0, 0, 0));
+        mpb.SetVector("_TileInfo", new Vector4(t.IsWall ? 1f : 0f, t.IsCeiling ? 1f : 0f, 0, 0));
         view.Renderer.SetPropertyBlock(mpb);
         view.Go.SetActive(true);
         t.View = view;
@@ -1619,7 +1625,7 @@ internal sealed partial class FlowCore
                 c = new Color(NbIndex(t, 0), NbIndex(t, 1), NbIndex(t, 2), NbIndex(t, 3));
             }
             nbrTex.SetPixel(i % T, i / T, c);
-            tileTex.SetPixel(i % T, i / T, t != null ? new Color(t.X0, t.Z0, t.BaseY, t.IsWall ? 1f : 0f) : Color.clear);
+            tileTex.SetPixel(i % T, i / T, t != null ? new Color(t.X0, t.Z0, t.BaseY, t.IsCeiling ? 2f : t.IsWall ? 1f : 0f) : Color.clear);
         }
         nbrTex.Apply(false);
         tileTex.Apply(false);
@@ -1651,6 +1657,7 @@ internal sealed partial class FlowCore
             coverage ??= new float[size * size];
             drainNow ??= new float[size * size];
             drainCell ??= new float[size * size];
+            deepCell ??= new float[size * size];
             int n = Math.Min(coverage.Length, px.Length);
             for (int i = 0; i < n; i++)
             {
@@ -1658,8 +1665,10 @@ internal sealed partial class FlowCore
                 coverage[i] = c.r;                              // deepest liquid
                 drainNow[i] = c.g;                              // all blood that has drained off an edge here
                 drainCell[i] = c.b;                             // the cell most of it drained into
+                deepCell[i] = c.a;                              // the cell where it is deepest
             }
             CollectDrains();
+            CollectCeilingDrips(0.25f);                         // (read every quarter second)
         }
         catch (Exception e)
         {

@@ -10,6 +10,7 @@ internal sealed class WallPlane
 {
     public int Id, Tiles;
     public Vector3 N, U, V;     // out of the wall, along it (level), up it
+    public bool Ceiling;        // faces down (a ceiling or the underside of something): blood hangs and drips
     public float C;             // the plane: every point p on it has dot(p, N) = C
 }
 
@@ -156,7 +157,8 @@ internal sealed partial class FlowCore
             {
                 done = true;
                 var n = hit.normal;
-                if (n.y < 0.5f && n.y > -0.4f && WallSurfaceOk(hit.collider))
+                bool ceilingHit = n.y <= -0.4f;
+                if (n.y < 0.5f && (!ceilingHit || Settings.CeilingBlood.Value) && WallSurfaceOk(hit.collider))
                 {
                     depositsSeen++;
                     wallDepositsSeen++;
@@ -262,7 +264,8 @@ internal sealed partial class FlowCore
         if (best != null) return best;
 
         float upAlong = 1f - n.y * n.y;
-        if (upAlong < 1e-3f) return null;                     // level surface: not a wall
+        bool ceiling = n.y < -0.4f;
+        if (upAlong < 1e-3f && !ceiling) return null;         // level floor: not a wall
         if (planes.Count >= MaxPlanes)
         {
             int unused = planes.FindIndex(x => x.Tiles <= 0);
@@ -271,9 +274,12 @@ internal sealed partial class FlowCore
             bareWall.RemoveWhere(k => k.Item1 == id);
             planes.RemoveAt(unused);
         }
-        // V: straight up the wall (world up with the wall's normal taken out); U: level, along it
-        var v = Unit(new Vector3(-n.x * n.y, upAlong, -n.z * n.y));
-        var plane = new WallPlane { Id = nextPlaneId++, N = n, U = Cross(n, v), V = v, C = c };
+        // V: straight up the wall (world up with the wall's normal taken out); U: level, along it.
+        // A flat ceiling has no "up" along it: any level direction will do.
+        var v = upAlong > 0.01f
+            ? Unit(new Vector3(-n.x * n.y, upAlong, -n.z * n.y))
+            : Unit(new Vector3(-n.x * n.z, -n.y * n.z, 1f - n.z * n.z));
+        var plane = new WallPlane { Id = nextPlaneId++, N = n, U = Cross(n, v), V = v, C = c, Ceiling = ceiling };
         planes.Add(plane);
         return plane;
     }
@@ -422,7 +428,7 @@ internal sealed partial class FlowCore
                             pl.U.z * a + pl.V.z * b + pl.N.z * pl.C);
         var t = new Tile
         {
-            Index = idx, Ix = iu, Iz = iv, IsWall = true, Plane = pl,
+            Index = idx, Ix = iu, Iz = iv, IsWall = true, IsCeiling = pl.Ceiling, Plane = pl,
             Origin = o, U = pl.U, V = pl.V, N = pl.N,
             X0 = o.x, Z0 = o.z, BaseY = o.y,
             Bed = new float[R * R], Off = new float[R * R], LastWet = Time.time
@@ -466,7 +472,9 @@ internal sealed partial class FlowCore
                     var front = new Vector3(hp.x + n.x * 0.012f, hp.y + n.y * 0.012f, hp.z + n.z * 0.012f);
                     if (!Physics.CheckSphere(front, 0.006f, bakeMask, QueryTriggerInteraction.Ignore))
                     {
-                        bed = hp.y + WallRelief(t, hp);
+                        // ceilings: only a tiny unevenness, so blood creeps into slightly low spots
+                        // and gathers there into hanging drops (walls: ridges that make runs wander)
+                        bed = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
                         off = (hp.x - s.x) * n.x + (hp.y - s.y) * n.y + (hp.z - s.z) * n.z;
                     }
                 }
@@ -491,6 +499,14 @@ internal sealed partial class FlowCore
         return 0.03f * (drift - 0.5f) * 2f + 0.006f * (meander - 0.5f) * 2f;
     }
 
+    // Under a ceiling: gentle low spots ~4 cm apart, about a millimetre deep, where blood gathers.
+    private static float CeilingRelief(Tile t, Vector3 p)
+    {
+        float u = Dot(p, t.U), v = Dot(p, t.V);
+        float n = 0.7f * ValueNoise(u / 0.04f + 7.1f, v / 0.04f + 3.3f) + 0.3f * ValueNoise(u / 0.015f + 1.7f, v / 0.015f + 9.4f);
+        return 0.001f * (n - 0.5f) * 2f;
+    }
+
     // Where something stands out below on the wall (the floor, a shelf, a ledge), the wall ends
     // for blood running down: it drips off there. The per-cell check can miss a paper-thin floor,
     // so each column is also looked down along from its highest open cell. Returns false, and
@@ -507,7 +523,7 @@ internal sealed partial class FlowCore
             if (top < 0) continue;
             var from = WallPoint(t, x + 0.5f, top + 0.5f, t.Off[top * R + x] + 0.012f);
             float reach = (top + 0.5f) * cell;
-            if (reach > cell && Physics.Raycast(from, down, out RaycastHit hit, reach, bakeMask, QueryTriggerInteraction.Ignore)
+            if (!t.IsCeiling && reach > cell && Physics.Raycast(from, down, out RaycastHit hit, reach, bakeMask, QueryTriggerInteraction.Ignore)
                 && Dot(hit.normal, t.V) > 0.5f)
             {
                 float ledge = t.LocalV(hit.point) / cell;            // in cells up the tile
@@ -541,6 +557,7 @@ internal sealed partial class FlowCore
                 int i = (tz * CoverBlocks + z) * size + tx * CoverBlocks + x;
                 drainSeen[i] = 0f;
                 drainPending[i] = 0f;
+                ResetHang(i);
             }
     }
 

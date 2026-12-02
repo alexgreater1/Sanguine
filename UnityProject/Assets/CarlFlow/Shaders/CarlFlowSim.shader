@@ -608,7 +608,8 @@ Shader "Hidden/CarlFlow/Sim"
         //    One pixel per block of cells (16 x 16 blocks per tile):
         //    r = the deepest liquid in the block (where on a tile the pools are: splashes, smears),
         //    g = all the blood that has left the block's cells over an edge so far (DRAIN),
-        //    b = which of the block's cells (y * size + x) lost the most of it (where it goes over).
+        //    b = which of the block's cells (y * size + x) lost the most of it (where it goes over),
+        //    a = which cell is deepest (on ceilings: where a drop hangs and falls from).
         Pass
         {
             CGPROGRAM
@@ -622,7 +623,7 @@ Shader "Hidden/CarlFlow/Sim"
                 int R = (int)_CFAtlas.z;
                 int bs = R / blocks;
                 int2 o = (cp / blocks) * R + (cp % blocks) * bs;      // first cell of the block
-                float mx = 0, drained = 0, most = 0, mostAt = 0;
+                float mx = 0, drained = 0, most = 0, mostAt = 0, deepAt = 0;
                 [loop] for (int y = 0; y < bs; y++)
                 {
                     [loop] for (int x = 0; x < bs; x++)
@@ -630,13 +631,14 @@ Shader "Hidden/CarlFlow/Sim"
                         int2 q = o + int2(x, y);
                         float bq = Load(_CFBed, q).r;
                         if (bq > WALL || bq < -WALL) continue;
-                        mx = max(mx, Load(_CFState, q).x);
+                        float hq = Load(_CFState, q).x;
+                        if (hq > mx) { mx = hq; deepAt = y * bs + x; }
                         float dr = Load(_CFDrain, q).r;
                         drained += dr;
                         if (dr > most) { most = dr; mostAt = y * bs + x; }
                     }
                 }
-                return float4(mx, drained, mostAt, 0);
+                return float4(mx, drained, mostAt, deepAt);
             }
             ENDCG
         }

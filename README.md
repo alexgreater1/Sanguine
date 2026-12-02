@@ -66,6 +66,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Footprints` | Bloody prints after the player steps in blood: Auto (cat paws with CARL Silly Cat, shoes otherwise), Paws, Shoes, Off |
 | `Reflections` | Mirror reflections of the surroundings in wet blood (screen-space; 0 = off) |
 | `FollowColorMod` | With CARL Blood Colors installed, the fluid takes the colour picked there (presets, Rainbow, custom), live |
+| `CeilingBlood` | Blood thrown up onto ceilings and undersides sticks, gathers into hanging drops and drips onto the floor |
 | `WallBlood`, `WallStick` | Blood on walls: specks cling, bigger splashes run down in streaks and drip onto the floor; how deep blood must gather before it runs |
 | `ClotSeconds`, `Evaporation`, `DryRate`, `OxidiseSeconds` | How fast it stops, darkens and dries |
 | `VolumeScale`, `SplatRadius*` | How much fluid each game deposit makes and how wide it lands |

@@ -56,7 +56,7 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
 
 ## Roadmap (owner's order)
 1. Smears on walls (bodies sliding against / slumping down walls) – added in 0.2.0 (FlowCore.Smears.cs), works
-2. Ceiling blood (sticks, gathers into hanging drops, drips)
+2. Ceiling blood (sticks, gathers into hanging drops, drips) – added in 0.3.0 (FlowCore.Ceilings.cs: ceilings are downward-facing wall tiles; beads drawn by Bead() in the surface shader), being tested
 3. Clot skin on old pools (tears when walked/dragged through)
 Later: cavity pooling (setting `Experimental/CavityPoolingUnfinished`, off: pool floats above wounds).
 
