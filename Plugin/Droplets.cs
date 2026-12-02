@@ -63,7 +63,11 @@ internal static class Droplets
             if (FlowCore.IsPoolOverflowDrop(position, velocity, kind)) return false;
         }
         catch { /* never disturb the game's own droplets */ }
-        try { FlowCore.TrackDrop(position, velocity, volume); }   // to catch it if it hits a wall
+        try
+        {
+            FlowCore.TrackDrop(position, velocity, volume);   // to catch it if it hits a wall
+            FlowCore.NoteBleeding(position);                  // body parts near a bleeding wound get bloody
+        }
         catch { /* never disturb the game's own droplets */ }
         try
         {

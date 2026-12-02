@@ -75,7 +75,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Relief` | Tiny floor unevenness that gives pools uneven, natural outlines |
 | `SplatterVariation` | Random drop sizes and satellite droplets (0 = drops exactly as the game reports them) |
 | `Ripples`, `EdgeDetail` | Soft ripples across pools; how splashy and scalloped pool edges are |
-| `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and pick it up and smear it in streaks |
+| `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and pick it up and smear it in streaks (on floors, and on walls when a bloody body slides against or slumps down one) |
 | `Splashes`, `FlyingDroplets` | Impacts into pools throw droplets; use the game's own airborne droplets for them |
 | `DebugLog` | Logs deposits, tiles and sim steps every 5 s |
 

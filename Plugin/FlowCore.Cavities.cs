@@ -66,6 +66,7 @@ internal sealed partial class FlowCore
         bodyById.Clear();
         torsoOf.Clear();
         bodyParts.Clear();
+        smearParts.Clear();
         foreach (var b in bodies)
         {
             try
@@ -83,6 +84,7 @@ internal sealed partial class FlowCore
                         if (z == null) continue;
                         bodyParts.Add(z.transform);               // every limb: tells wound drips from pool drips
                         var region = z.Region;
+                        smearParts.Add(new SmearPart { Zone = z, Key = z.Pointer, Radius = LimbRadius(region) });
                         if (region != BodyRegion.Chest && region != BodyRegion.Pelvis) continue;
                         list.Add(new TorsoPart { Zone = z, Tf = z.transform, Rb = z.Body });
                     }

@@ -36,7 +36,7 @@ The game renders in GAMMA colour space.
 - Other mods followed: CARL Blood Colors (`BloodColorsPlugin`: preset/custom/rainbow/opacity, read by reflection), CARL Silly Cat (`SillyCatPlugin`: paw prints).
 
 ## Roadmap (owner's order)
-1. Smears on walls (bodies sliding against / slumping down walls)
+1. Smears on walls (bodies sliding against / slumping down walls) – added in 0.2.0 (FlowCore.Smears.cs), being tested
 2. Ceiling blood (sticks, gathers into hanging drops, drips)
 3. Clot skin on old pools (tears when walked/dragged through)
 Later: cavity pooling (setting `Experimental/CavityPoolingUnfinished`, off: pool floats above wounds).
