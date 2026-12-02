@@ -16,7 +16,11 @@ AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
 };
 if (args.Length > 1 && args[1] == "--search") { Search.Run(bep, args.Skip(2).ToArray()); return; }
 if (args.Length > 1 && args[1] == "--types") { TypeSearch.Run(bep, args.Skip(2).ToArray()); return; }
-var asm = Assembly.LoadFrom(Path.Combine(bep, "interop", "Assembly-CSharp.dll"));
+// --asm <interop assembly name> <type substrings...>: dump types of another interop assembly
+// (e.g. --asm UnityEngine.IMGUIModule UnityEngine.GUI), to see what the game's build kept.
+string asmName = "Assembly-CSharp";
+if (args.Length > 2 && args[1] == "--asm") { asmName = args[2]; args = new[] { bep }.Concat(args.Skip(3)).ToArray(); }
+var asm = Assembly.LoadFrom(Path.Combine(bep, "interop", asmName + ".dll"));
 Type[] types;
 try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray(); }
 

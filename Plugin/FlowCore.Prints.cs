@@ -37,7 +37,8 @@ internal sealed partial class FlowCore
     private static int catMod = -1;                 // -1 not looked yet, 0 no, 1 yes
 
     // The game draws footprints of its own (LabEffects.Footprint), human ones. Near the player's
-    // feet Sanguine's prints replace them (so a cat leaves only paws); anyone else keeps theirs.
+    // feet Sanguine's prints replace them (so a cat leaves only paws); anyone else keeps theirs,
+    // drawn as Sanguine's shoe prints when all blood is fluid (FlowCore.AllBlood).
     private static readonly Vector3[] playerFeet = new Vector3[2];
     private static float playerFeetAt = -99f;
     internal static int GamePrintsStopped;
@@ -160,9 +161,11 @@ internal sealed partial class FlowCore
         }
     }
 
-    private void PlacePrint(Vector3 at, Vector3 normal, Vector3 heading, float side, float amount)
+    // `paws`/`size`: given for other characters' prints (shoes, at the game's own print size);
+    // the player's follow the Footprints setting and the measured paw and shoe sizes.
+    private void PlacePrint(Vector3 at, Vector3 normal, Vector3 heading, float side, float amount, bool? pawsWanted = null, Vector3? size = null)
     {
-        bool paws = UsePaws();
+        bool paws = pawsWanted ?? UsePaws();
         GameObject go;
         MeshRenderer mr;
         if (prints.Count < MaxPrints)
@@ -190,7 +193,7 @@ internal sealed partial class FlowCore
         go.transform.position = at + n * 0.0015f;
         go.transform.rotation = BasisRotation(Cross(n, f), n, f);
         // the Silly Cat's paws are big (~17 cm across, measured off the model); a shoe ~11 x 28 cm
-        go.transform.localScale = paws ? new Vector3(0.2f, 1f, 0.22f) : new Vector3(0.11f, 1f, 0.28f);
+        go.transform.localScale = size ?? (paws ? new Vector3(0.2f, 1f, 0.22f) : new Vector3(0.11f, 1f, 0.28f));
         printBlock ??= new MaterialPropertyBlock();
         printBlock.Clear();
         printBlock.SetVector("_PrintInfo", new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f));

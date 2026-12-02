@@ -11,6 +11,20 @@ Needs BepInEx 6 (IL2CPP) already set up for Project C.A.R.L.
 Drag the `Sanguine` folder (or just `Sanguine.dll`) into `<Project Carl>\BepInEx\plugins\`. That's it:
 the shaders are built into the DLL.
 
+## Settings in the game
+
+Open the game's **Settings → Gore** tab and scroll down. Sanguine adds two sections there,
+drawn like the game's own settings:
+
+* **Sanguine: fluid blood**: *All blood is fluid* (on by default; off brings back the game's own
+  stains beside the fluid), *Blood style* (Realistic, Runny, Syrupy, Jelly, Never dries, Blood bath,
+  Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
+  *Splatter*, blood on walls and ceilings, *Splashes*, *Footprints*.
+* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Reflections*,
+  and a button that resets every Sanguine setting.
+
+Changes apply at once and are saved to the config file (below).
+
 ## What the build produces
 
 ```
@@ -58,8 +72,11 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | Setting | What it does |
 |---|---|
 | `HideGamePools` | Hide the game's own flat pools (default on) |
+| `AllBloodFluid` | All blood on floors, walls and ceilings is fluid: the stains, mist, smears and footprints the game paints itself are hidden and fed into the fluid (default on; needs `WallBlood` and `CeilingBlood`) |
 | `AtlasSize` / `TileRes` / `TileSize` | Memory vs detail. Default 2048 / 128 / 1 m = 256 one-metre tiles at 7.8 mm cells, ~280 MB VRAM |
-| `Thickness`, `FrontDepth`, `MobilityPower`, `YieldDepth` | How viscous the blood is (`Thickness` 2.5 = flows 2.5x slower than runny blood) |
+| `Thickness`, `FrontDepth`, `MobilityPower`, `YieldDepth` | How viscous the blood is (`Thickness` 4 = flows 4x slower than runny blood; 0.25 runs like water, 25 sits like jelly) |
+| `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever) |
+| `Gravity` | The fluid's gravity (9.81 = real; lower for slow, creeping runs) |
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
 | `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools) |
 | `CavityPooling`, `CavitySize` | Experimental, off by default: chest/abdominal wounds facing up fill with blood and spill over; how much they hold |
@@ -82,7 +99,8 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Splashes`, `FlyingDroplets` | Impacts into pools throw droplets; use the game's own airborne droplets for them |
 | `DebugLog` | Logs deposits, tiles and sim steps every 5 s |
 
-The file is re-read while the game runs: save it and changes apply within a second.
+The file is re-read while the game runs: save it and changes apply within a second. The in-game
+menu writes to the same file.
 
 ## How it works
 
@@ -104,9 +122,14 @@ The file is re-read while the game runs: save it and changes apply within a seco
   drop such as a step or a table's edge, or the bottom of a wall). The plugin reads it back with the wetness map and
   carries it on: down the face below the edge as wall blood, into the floor fluid where a wall meets the floor, or as
   one of the game's falling droplets where there is nothing to run down.
+* **All blood is fluid:** the game paints its own marks (spatter, mist, smears, runs, footprints) into batched
+  decal meshes. With `AllBloodFluid` on, the batches on the level are hidden (those on bodies and props stay),
+  and the blood the fluid doesn't already get is fed into it: mist is sprayed as fine specks along rays, bodies
+  dragged over floors leave smeared bands, and other characters' footprints become Sanguine's prints.
+* **Menu:** the rows in Settings → Gore are the game's own widgets, drawn from a hook on its Gore tab.
 
 ## Not in this version yet
-Ceilings, footprints, and the airborne droplets drawn as liquid streams.
+The airborne droplets drawn as liquid streams; blood pooling inside wounds (`CavityPoolingUnfinished`, off).
 
 ## Troubleshooting
 Look in `BepInEx\LogOutput.log` for lines starting with `Sanguine`. If anything fails, Sanguine logs the reason,

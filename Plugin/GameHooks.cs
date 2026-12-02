@@ -1,5 +1,6 @@
 using System;
 using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using ImpactLab;
 using UnityEngine;
 
@@ -64,9 +65,62 @@ internal static class GameHooks
         {
             if (Settings.DebugLog.Value) Plugin.L.LogInfo($"Sanguine: not counting hanging drops: {e.Message}");
         }
+
+        // "All blood is fluid": blood the game only ever paints as marks (FlowCore.AllBlood)
+        // Not SmearCut / SmearSegment / SmearLay: they take `ref SmearPiece` (see SafeToHook).
+        int fed = 0;
+        fed += Hook(h, typeof(LabEffects), nameof(LabEffects.Mist), nameof(MistPrefix), nameof(MistPostfix));
+        fed += Hook(h, typeof(LabEffects), nameof(LabEffects.MistAt), nameof(MistPrefix), nameof(MistPostfix));
+        fed += Hook(h, typeof(LabEffects), nameof(LabEffects.SmearEnd), nameof(SmearEndPrefix), nameof(SmearPostfix));
+        fed += Hook(h, typeof(BloodShapes), nameof(BloodShapes.Smear), nameof(ShapeSmearPrefix), null);
+        if (fed < 4) Plugin.L.LogWarning($"Sanguine: only {fed} of 4 hooks for the game's mist and body smears are in (those not hooked stay hidden when all blood is fluid)");
     }
 
-    internal static void NewFrame() => depth = 0;
+    private static int Hook(Harmony h, Type type, string method, string prefix, string postfix)
+    {
+        try
+        {
+            var m = AccessTools.Method(type, method);
+            if (m == null) throw new MissingMethodException(type.Name + "." + method);
+            if (!SafeToHook(m, out string why)) throw new NotSupportedException(why);
+            h.Patch(m, prefix: new HarmonyMethod(typeof(GameHooks), prefix),
+                       postfix: postfix == null ? null : new HarmonyMethod(typeof(GameHooks), postfix));
+            return 1;
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning($"Sanguine: can't follow the game's {type.Name}.{method}: {e.Message}");
+            return 0;
+        }
+    }
+
+    // Il2CppInterop can't build a working hook for a method that takes a game struct which holds
+    // object references (it becomes an Il2CppSystem.ValueType class in the interop) by ref, or
+    // anything else by ref that isn't a plain struct: the game crashes (jumps to address 0) the
+    // first time it calls the method. 0.5.0 hooked LabEffects.SmearCut (`ref SmearPiece`) and
+    // crashed as soon as a level loaded. Such a method is never hooked.
+    private static bool SafeToHook(System.Reflection.MethodInfo m, out string why)
+    {
+        foreach (var p in m.GetParameters())
+        {
+            var t = p.ParameterType;
+            if (t.IsByRef && !t.GetElementType().IsValueType)
+            {
+                why = $"its parameter {p.Name} ({t.GetElementType().Name}) is passed by ref, which can't be hooked safely";
+                return false;
+            }
+            var v = t.IsByRef ? t.GetElementType() : t;
+            if (typeof(Il2CppSystem.ValueType).IsAssignableFrom(v))
+            {
+                why = $"its parameter {p.Name} is a game struct holding references ({v.Name}), which can't be hooked safely";
+                return false;
+            }
+        }
+        why = null;
+        return true;
+    }
+
+    internal static void NewFrame() { depth = 0; mistDepth = 0; smearDepth = 0; }
 
     internal static void WallEnter(Vector3 point, Vector3 normal, Collider surface, float ml, bool fromPools)
     {
@@ -108,11 +162,80 @@ internal static class GameHooks
         if (normal.y < 0.5f) WallExit();
     }
 
-    // The game's own footprints: skipped where CarlFlow is printing the player's (returns false).
-    private static bool FootprintPrefix(Vector3 point)
+    // The game's own footprints: skipped where CarlFlow is printing the player's (returns false);
+    // while all blood is fluid, everyone else's are drawn as Sanguine's prints instead.
+    // Names must match LabEffects.Footprint's parameters.
+    private static bool FootprintPrefix(Vector3 point, Vector3 normal, Vector3 forward, float length, float width, float side,
+                                        Il2CppStructArray<float> cover)
     {
-        try { return !FlowCore.IsPlayerFootprint(point); }
+        try
+        {
+            if (FlowCore.IsPlayerFootprint(point)) return false;
+            if (!FlowCore.AllBloodActive) return true;
+            return !FlowCore.QueueOtherPrint(point, normal, forward, length, width, side, PrintAmount(cover));
+        }
         catch { return true; }
+    }
+
+    // how much of the sole the game inks (0..1 per part of the foot): the print's strength
+    private static float PrintAmount(Il2CppStructArray<float> cover)
+    {
+        try
+        {
+            if (cover == null || cover.Length == 0) return 0.8f;
+            float sum = 0f;
+            int n = Math.Min(cover.Length, 16);
+            for (int i = 0; i < n; i++) sum += Math.Clamp(cover[i], 0f, 1f);
+            return Math.Clamp(sum / n, 0.25f, 1f);
+        }
+        catch { return 0.8f; }
+    }
+
+    // ---- mist: LabEffects.Mist calls MistAt (or the other way round): counted once ----
+    private static int mistDepth, smearDepth;
+
+    // Names must match LabEffects.Mist's / MistAt's parameters.
+    private static void MistPrefix(Vector3 origin, Vector3 axis, float spread, int rays, float reach, float median, float density)
+    {
+        if (mistDepth++ > 0) return;
+        try { FlowCore.QueueMist(origin, axis, spread, rays, reach, median, density); }
+        catch { /* never disturb the game's mist */ }
+    }
+
+    private static void MistPostfix()
+    {
+        if (mistDepth > 0) mistDepth--;
+    }
+
+    // ---- body smears: every piece is drawn by BloodShapes.Smear; SmearEnd (the blob where a
+    // smear stops) draws through it too, and is taken whole, so pieces inside it are skipped ----
+    // Names must match BloodShapes.Smear's parameters.
+    private static void ShapeSmearPrefix(Vector3 fromL, Vector3 fromR, Vector3 toL, Vector3 toR, float fromMm, float toMm)
+    {
+        if (smearDepth > 0) return;
+        try { FlowCore.QueueShapeSmear(fromL, fromR, toL, toR, fromMm, toMm); }
+        catch { /* never disturb the game's smears */ }
+    }
+
+    // Names must match LabEffects.SmearEnd's parameters.
+    private static void SmearEndPrefix(Vector3 fromL, Vector3 fromR, Vector3 dir, Vector3 normal, Collider surface,
+                                       float width, float reach, float ml)
+    {
+        if (smearDepth++ > 0) return;
+        try
+        {
+            var from = new Vector3((fromL.x + fromR.x) * 0.5f, (fromL.y + fromR.y) * 0.5f, (fromL.z + fromR.z) * 0.5f);
+            float d = MathF.Sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+            float r = Math.Clamp(reach, 0f, 0.5f);
+            var to = d > 1e-4f ? new Vector3(from.x + dir.x / d * r, from.y + dir.y / d * r, from.z + dir.z / d * r) : from;
+            FlowCore.QueueSmear(from, to, normal, surface, width, 0f, ml);
+        }
+        catch { /* never disturb the game's smears */ }
+    }
+
+    private static void SmearPostfix()
+    {
+        if (smearDepth > 0) smearDepth--;
     }
 
     // Bullet impacts on surfaces: queued, and turned into splashes where they hit a pool.
