@@ -76,7 +76,8 @@ internal sealed partial class FlowCore
     private int R, A, T;                // tile res, atlas size, tiles per row
     private float S, cell, invA;
     private Material simMat, surfMat, blobMat;
-    private RenderTexture sCur, sNext, fCur, fNext, bedRT, statsRT, showRT, wCur, wNext, coverRT, frCur, frNext, drCur, drNext;
+    private RenderTexture sCur, sNext, fCur, fNext, bedRT, statsRT, showRT, wCur, wNext, coverRT, frCur, frNext, drCur, drNext, skCur, skNext;
+    private bool skinOn;                                // clot skin pass runs (ClotSkin > 0)
     private Texture2D coverCpu;
     private float[] coverage;                           // deepest liquid per 1/16-tile block, read back from the GPU
     private float coverTimer;
@@ -99,7 +100,7 @@ internal sealed partial class FlowCore
     private readonly List<Vector4> splatA = new();
     private readonly List<Vector4> splatB = new();     // (tile index, froth, segment end px x, y)
     private bool frothActive;                           // any froth spilled yet (runs the froth pass)
-    private const int PassFroth = 7, PassCover = 8, PassDrain = 9;   // sim shader pass order
+    private const int PassFroth = 7, PassCover = 8, PassDrain = 9, PassSkin = 10;   // sim shader pass order
     private bool simMeshDirty = true, nbrDirty = true;
     private int bakeMask;
 
@@ -233,6 +234,8 @@ internal sealed partial class FlowCore
             wNext = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowWaveB");
             frCur = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothA");      // lung froth
             frNext = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothB");
+            skCur = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowSkinA");        // clot skin 0..1
+            skNext = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowSkinB");
             drCur = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainA");   // blood gone over edges
             drNext = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainB");
             int coverSize = T * CoverBlocks;
@@ -649,7 +652,7 @@ internal sealed partial class FlowCore
         var prev = RenderTexture.active;
         try
         {
-            foreach (var rt in new[] { sCur, sNext, fCur, fNext, bedRT, showRT, wCur, wNext, frCur, frNext, drCur, drNext })
+            foreach (var rt in new[] { sCur, sNext, fCur, fNext, bedRT, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
             {
                 RenderTexture.active = rt;
                 GL.Clear(false, true, Color.clear);
@@ -1098,10 +1101,15 @@ internal sealed partial class FlowCore
         Shader.SetGlobalVector("_CFDry", new Vector4(Settings.Evaporation.Value, Settings.DryRate.Value,
             Settings.StainPerWetting.Value, Math.Max(1f, Settings.OxidiseSeconds.Value)));
         Shader.SetGlobalVector("_CFStatsSize", new Vector4(2 * T, T, 0, 0));
+        // clot skin starts forming a quarter of the way to a full clot and covers in about a third more
+        float skinK = Math.Clamp(Settings.ClotSkin.Value, 0f, 2f);
+        skinOn = skinK > 0f;
+        float clot = Math.Max(1f, Settings.ClotSeconds.Value);
+        Shader.SetGlobalVector("_CFSkinP", new Vector4(clot * 0.25f, clot * 0.35f, skinK, 0));
 
         // new tiles: wipe their region, then copy in the scanned floor
         foreach (int idx in clearOps)
-            foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext })
+            foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
                 DrawPass(rt, 3, idx);
         clearOps.Clear();
         if (bedOp >= 0)
@@ -1163,6 +1171,14 @@ internal sealed partial class FlowCore
                 (frCur, frNext) = (frNext, frCur);
             }
 
+            // clot skin: forms on settled, ageing pools; torn where blood moves or something passes
+            if (skinOn)
+            {
+                Shader.SetGlobalTexture("_CFSkin", skCur);
+                DrawQuads(skNext, PassSkin, FullRect, simRects);
+                (skCur, skNext) = (skNext, skCur);
+            }
+
             (sCur, sNext) = (sNext, sCur);
             (fCur, fNext) = (fNext, fCur);
             acc -= step;
@@ -1186,6 +1202,7 @@ internal sealed partial class FlowCore
         Shader.SetGlobalTexture("_CFShowTex", showRT);
         Shader.SetGlobalTexture("_CFWaveTex", wCur);
         Shader.SetGlobalTexture("_CFFrothTex", frCur);
+        Shader.SetGlobalTexture("_CFSkinTex", skCur);
         Shader.SetGlobalVector("_CFFrothLook", new Vector4(frothActive ? Math.Clamp(Settings.LungFroth.Value, 0f, 2f) : 0f, 0, 0, 0));
 
         // coarse wetness map for the CPU (splashes only in pools; smears pick up blood)

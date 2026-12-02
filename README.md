@@ -69,6 +69,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `CeilingBlood` | Blood thrown up onto ceilings and undersides sticks, gathers into hanging drops and drips onto the floor |
 | `WallBlood`, `WallStick` | Blood on walls: specks cling, bigger splashes run down in streaks and drip onto the floor; how deep blood must gather before it runs |
 | `ClotSeconds`, `Evaporation`, `DryRate`, `OxidiseSeconds` | How fast it stops, darkens and dries |
+| `ClotSkin` | Old pools form a dull, wrinkled skin that tears where anything moves through it, showing wet blood underneath |
 | `VolumeScale`, `SplatRadius*` | How much fluid each game deposit makes and how wide it lands |
 | `BloodColor`, `Brightness` | Blood colour (close to how it shows on screen) and a multiplier on it |
 | `Shine`, `Variation` | Wet reflections and glints; natural variation across a pool (0 = flat colour) |

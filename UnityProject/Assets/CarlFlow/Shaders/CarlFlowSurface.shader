@@ -46,6 +46,8 @@ Shader "Hidden/CarlFlow/Surface"
         sampler2D _CFWaveTex;    // visual ripples: x = surface offset (m)
         float4 _CFRipple;        // x = ripple strength, y = edge detail
         sampler2D _CFFrothTex;   // froth (oxygenated foam) fraction of the liquid
+        sampler2D _CFSkinTex;    // clot skin over the liquid, 0..1
+        float4 _CFSkinP;         // z = clot skin strength (0 = off)
         float4 _CFFrothLook;     // x = froth strength (0 = off)
         float4 _CFAtlas;         // x = atlas px, y = 1/atlas px, z = tile res, w = tiles per row
         float4 _CFLook;          // x = depth absorption /m, y = depth that reads fully wet, z = stain depth that reads fully dark
@@ -214,6 +216,15 @@ Shader "Hidden/CarlFlow/Surface"
             float s = 0.0, a = 0.5;
             [unroll] for (int k = 0; k < 3; k++) { s += a * VNoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
             return s / 0.875;
+        }
+
+        // Wrinkles in a clot skin: thin creases where warped noise crosses its middle, so they
+        // wander and branch like a skin that has set and then been pulled. 0..1 (1 on a crease).
+        float Wrinkle(float2 q)
+        {
+            float2 warp = float2(VNoise(q * 0.23 + 3.1), VNoise(q * 0.23 + 8.7)) * 3.0;
+            float n = VNoise(q + warp) * 0.7 + VNoise(q * 2.1 + warp + 5.3) * 0.3;
+            return 1.0 - abs(n * 2.0 - 1.0);
         }
 
         // Cellular pattern for froth: x = distance to the nearest bubble centre, y = to the second
@@ -437,6 +448,18 @@ Shader "Hidden/CarlFlow/Surface"
             float fresh01 = 1.0 - saturate(s.z / max(_CFFluid.w, 1.0));   // 1 = just spilled, 0 = clotted
             float var = _CFTint.z;
 
+            // Clot skin: how much of the surface here has skinned over, and where it was torn
+            // (the edge between skin and the wet blood showing through a tear)
+            float skin = 0, tornEdge = 0;
+            if (_CFSkinP.z > 0)
+            {
+                float tcs = 1.0 / _CFAtlas.z;
+                skin = saturate(Bilin(_CFSkinTex, tuv).r * _CFSkinP.z) * wet;
+                float sgx = Bilin(_CFSkinTex, tuv + float2(tcs, 0)).r - Bilin(_CFSkinTex, tuv - float2(tcs, 0)).r;
+                float sgz = Bilin(_CFSkinTex, tuv + float2(0, tcs)).r - Bilin(_CFSkinTex, tuv - float2(0, tcs)).r;
+                tornEdge = saturate(length(float2(sgx, sgz)) * 1.2) * wet * saturate(_CFSkinP.z);
+            }
+
             // normal from the drawn surface (floor + rounded pool profile), one cell each way
             float tc = 1.0 / _CFAtlas.z;
             float cw = _CFCell;
@@ -449,7 +472,7 @@ Shader "Hidden/CarlFlow/Surface"
             float dz = clamp((hu - hd) / (2.0 * _CFCell), -2.0, 2.0);
 
             // ripples from drops landing and things moving through the pool (visual only)
-            float rg = 10.0 * _CFRipple.x * wet / (2.0 * _CFCell);
+            float rg = 10.0 * _CFRipple.x * wet * (1.0 - 0.85 * skin) / (2.0 * _CFCell);   // a skin barely ripples
             dx += (Bilin(_CFWaveTex, tuv + float2(tc, 0)).x - Bilin(_CFWaveTex, tuv - float2(tc, 0)).x) * rg;
             dz += (Bilin(_CFWaveTex, tuv + float2(0, tc)).x - Bilin(_CFWaveTex, tuv - float2(0, tc)).x) * rg;
 
@@ -459,7 +482,7 @@ Shader "Hidden/CarlFlow/Surface"
             const float e = 0.35;
             float rx = Fbm(rp + float2(e, 0)) - Fbm(rp - float2(e, 0));
             float rz = Fbm(rp + float2(0, e)) - Fbm(rp - float2(0, e));
-            float ripple = 0.025 * wet * var;
+            float ripple = 0.025 * wet * var * (1.0 - skin);
             dx += rx * ripple;
             dz += rz * ripple;
 
@@ -498,6 +521,17 @@ Shader "Hidden/CarlFlow/Surface"
                     dx += B.y * onBubble;
                     dz += B.z * onBubble;
                 }
+            }
+
+            // a skin wrinkles as it sets: fine, wandering ridges (~1-2 mm apart), strongest where
+            // it is fully formed, and bunched up along the edge of a tear
+            if (skin + tornEdge > 0.02)
+            {
+                float2 wq = wp * 110.0;
+                float w0 = Wrinkle(wq), wxr = Wrinkle(wq + float2(0.25, 0)), wzr = Wrinkle(wq + float2(0, 0.25));
+                float amt = 0.35 * skin + 0.6 * tornEdge;
+                dx += (wxr - w0) * amt;
+                dz += (wzr - w0) * amt;
             }
 
             float3 nW = normalize(float3(-dx, 1.0, -dz));
@@ -540,6 +574,10 @@ Shader "Hidden/CarlFlow/Surface"
                 nearRim = 1.0 - smoothstep(0.55, 1.0, inside0 / 6.0);
             }
             fresh *= lerp(1.0, 0.88, s.w);
+            // skinned-over blood is duller and slightly browner; the torn skin's edge catches
+            // a little more light, like a lifted flap
+            fresh = lerp(fresh, fresh * float3(0.8, 0.68, 0.66), skin);
+            fresh *= 1.0 + 0.22 * tornEdge * skin;
 
             // A pool dries from its edge in: as it ages, a darker, browner, matte ring forms
             // round its rim while the middle stays wet and glossy (the "coffee ring" of real
@@ -560,7 +598,8 @@ Shader "Hidden/CarlFlow/Surface"
 
             o.Albedo = lerp(dried, fresh, wet) * tone * _CFTint.x;
             o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.6 * rim * wet)
-                    * lerp(1.0, 0.35, rimDry);
+                    * lerp(1.0, 0.35, rimDry)
+                    * lerp(1.0, 0.3, skin);                     // a skin is satin, not a mirror
 
             // Mirror reflection of what is around the pool (bodies, walls, props), strongest at
             // low angles like any liquid; where nothing on screen is found, the room's reflection

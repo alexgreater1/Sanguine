@@ -55,6 +55,8 @@ Shader "Hidden/CarlFlow/Sim"
         // table's edge): blood going over it is taken off (DRAIN) and run down the face instead
         #define LEDGE 0.04
         sampler2D _CFDrain;     // per cell: running total of blood that has left it over an edge (m of depth)
+        sampler2D _CFSkin;      // clot skin over the liquid, 0..1
+        float4 _CFSkinP;        // x = age (s) it starts forming, y = seconds to form fully, z = strength (0 = off)
         // steady-state flow speed, matched to the original tuning (damping 30/s at 180 steps/s)
         #define FLOW_GAIN 6.5
         #define MAX_PUSH 32
@@ -670,6 +672,56 @@ Shader "Hidden/CarlFlow/Sim"
                     if (bn < -WALL || (bn < WALL && b - bn > LEDGE)) gone += Comp(fo, d);
                 }
                 return float4(acc + _CFSim.x * gone, 0, 0, 0);
+            }
+            ENDCG
+        }
+
+        // 10: SKIN -------------------------------------------------------------------
+        //    A clot skin on the liquid, 0..1. It grows on blood that has sat a while (age past
+        //    _CFSkinP.x, fully formed _CFSkinP.y seconds later). Blood moving or arriving thins
+        //    it (a drop landing, a run passing, a splash), and anything moving through the pool
+        //    tears it where it passes (the same footprints that push the blood). It forms again.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float b = Load(_CFBed, p).r;
+                if (b > WALL || b < -WALL || _CFSkinP.z <= 0) return 0;
+                float4 sN = Load(_CFState, p);                       // after this step
+                if (sN.x < 2e-5) return 0;                           // no liquid, no skin
+                float hO = Load(_CFStateOld, p).x;                   // before it
+                float k = Load(_CFSkin, p).r;
+                float dt = _CFSim.x;
+                if (sN.z > _CFSkinP.x) k += dt / max(_CFSkinP.y, 1.0);
+                // blood moving or arriving breaks it up (settled pools change far less than this)
+                k -= saturate((abs(sN.x - hO) - 4e-7) * 4e5);
+
+                // things moving through it tear it (floors only)
+                int np = (int)_CFPushCount;
+                if (np > 0 && !TileIsWall(p))
+                {
+                    float2 cw = CellWorld(p);
+                    [loop] for (int n = 0; n < np; n++)
+                    {
+                        float u = (n + 0.5) / MAX_PUSH;
+                        float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
+                        float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));
+                        float4 pp = tex2Dlod(_CFPush, float4(u, 5.0 / 6.0, 0, 0));
+                        if (abs(b - pb.z) > 0.35) continue;
+                        float2 ab = pa.xy - pp.xy;
+                        float L2 = dot(ab, ab);
+                        float ts = L2 > 1e-8 ? saturate(dot(cw - pp.xy, ab) / L2) : 1.0;
+                        float dist = length(cw - (pp.xy + ab * ts));
+                        float w = saturate(1.2 - dist / pa.z);           // a little wider than its push
+                        k *= 1.0 - w;
+                    }
+                }
+                return float4(saturate(k), 0, 0, 0);
             }
             ENDCG
         }
