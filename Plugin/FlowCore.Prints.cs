@@ -196,7 +196,7 @@ internal sealed partial class FlowCore
         go.transform.localScale = size ?? (paws ? new Vector3(0.2f, 1f, 0.22f) : new Vector3(0.11f, 1f, 0.28f));
         printBlock ??= new MaterialPropertyBlock();
         printBlock.Clear();
-        printBlock.SetVector("_PrintInfo", new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f));
+        printBlock.SetVector(Id("_PrintInfo"), new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f));
         mr.SetPropertyBlock(printBlock);
         go.SetActive(true);
         printsSinceLog++;

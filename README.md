@@ -19,8 +19,10 @@ drawn like the game's own settings:
 * **Sanguine: fluid blood**: *All blood is fluid* (on by default; off brings back the game's own
   stains beside the fluid), *Blood style* (Realistic, Runny, Syrupy, Jelly, Never dries, Blood bath,
   Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
-  *Splatter*, blood on walls and ceilings, *Splashes*, *Footprints*.
-* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Reflections*,
+  *Splatter*, *Spatter* (how big and splashy drop splats and mist are), blood on walls and ceilings,
+  *Splashes*, *Footprints*.
+* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Fluid droplets*
+  (blood in the air drawn as the same fluid), *Droplet size*, *Reflections*,
   and a button that resets every Sanguine setting.
 
 Changes apply at once and are saved to the config file (below).
@@ -73,12 +75,14 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 |---|---|
 | `HideGamePools` | Hide the game's own flat pools (default on) |
 | `AllBloodFluid` | All blood on floors, walls and ceilings is fluid: the stains, mist, smears and footprints the game paints itself are hidden and fed into the fluid (default on; needs `WallBlood` and `CeilingBlood`) |
+| `SpatterAmount` | While all blood is fluid: how big and splashy the game's own drop splats, mist and body prints are on floors (1 = as the game draws them, default 1.5, 0 = none) |
 | `AtlasSize` / `TileRes` / `TileSize` | Memory vs detail. Default 2048 / 128 / 1 m = 256 one-metre tiles at 7.8 mm cells, ~280 MB VRAM |
-| `Thickness`, `FrontDepth`, `MobilityPower`, `YieldDepth` | How viscous the blood is (`Thickness` 4 = flows 4x slower than runny blood; 0.25 runs like water, 25 sits like jelly) |
-| `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever) |
+| `Thickness`, `FrontDepth`, `MobilityPower`, `YieldDepth` | How viscous the blood is (`Thickness` 4 = real blood, flowing 4x slower than runny blood). Thicker also holds together: smaller, taller pools, drops landing as beads, walls holding on, up to jelly-like blobs at 25; thinner runs out flat like water (0.25) |
+| `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever; 1 = about 3 minutes, 10 = about 20 seconds) |
 | `Gravity` | The fluid's gravity (9.81 = real; lower for slow, creeping runs) |
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
-| `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools) |
+| `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools, also drawn taller) |
+| `BakeRaysPerFrame` | Physics queries per frame for scanning the floor under newly wetted spots (open floor is scanned coarse and filled in, so new spots go live within a frame or two) |
 | `CavityPooling`, `CavitySize` | Experimental, off by default: chest/abdominal wounds facing up fill with blood and spill over; how much they hold |
 | `Footprints` | Bloody prints after the player steps in blood: Auto (cat paws with CARL Silly Cat, shoes otherwise), Paws, Shoes, Off |
 | `Reflections` | Mirror reflections of the surroundings in wet blood (screen-space; 0 = off) |
@@ -94,6 +98,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Relief` | Tiny floor unevenness that gives pools uneven, natural outlines |
 | `PoolTendrils` | Pools reach out in tendrils as they spread, and big gushes throw short fingers outward (0 = round pools) |
 | `SplatterVariation` | Random drop sizes and satellite droplets (0 = drops exactly as the game reports them) |
+| `FluidDroplets`, `DropletSize` | While all blood is fluid, blood flying through the air is drawn as the same fluid as the pools (glossy beads stretched along their motion) instead of the game's droplet particles; how big, as a multiple of their real size (default 2) |
 | `Ripples`, `EdgeDetail` | Soft ripples across pools; how splashy and scalloped pool edges are |
 | `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and pick it up and smear it in streaks (on floors, and on walls when a bloody body slides against or slumps down one) |
 | `Splashes`, `FlyingDroplets` | Impacts into pools throw droplets; use the game's own airborne droplets for them |
@@ -124,12 +129,14 @@ menu writes to the same file.
   one of the game's falling droplets where there is nothing to run down.
 * **All blood is fluid:** the game paints its own marks (spatter, mist, smears, runs, footprints) into batched
   decal meshes. With `AllBloodFluid` on, the batches on the level are hidden (those on bodies and props stay),
-  and the blood the fluid doesn't already get is fed into it: mist is sprayed as fine specks along rays, bodies
-  dragged over floors leave smeared bands, and other characters' footprints become Sanguine's prints.
+  and the blood the fluid doesn't already get is fed into it: drops the game only paints where they land become
+  splats with spray thrown around them, mist is sprayed as fine specks (rays that hit nothing fall to the floor),
+  bloody bodies pressed or dragged on floors leave prints and smeared bands, and other characters' footprints
+  become Sanguine's prints.
 * **Menu:** the rows in Settings → Gore are the game's own widgets, drawn from a hook on its Gore tab.
 
 ## Not in this version yet
-The airborne droplets drawn as liquid streams; blood pooling inside wounds (`CavityPoolingUnfinished`, off).
+Blood pooling inside wounds (`CavityPoolingUnfinished`, off).
 
 ## Troubleshooting
 Look in `BepInEx\LogOutput.log` for lines starting with `Sanguine`. If anything fails, Sanguine logs the reason,

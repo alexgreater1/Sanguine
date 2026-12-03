@@ -18,7 +18,11 @@ internal static class Patches
     {
         try
         {
-            if (normal.y >= 0.5f) FlowCore.QueueDeposit(point, normal, surface, ml);
+            if (normal.y >= 0.5f)
+            {
+                GameHooks.NoteFloorFed(point);
+                FlowCore.QueueDeposit(point, normal, surface, ml);
+            }
             else GameHooks.WallEnter(point, normal, surface, ml, fromPools: true);   // see GameHooks
         }
         catch (Exception e) { FlowCore.Fail("deposit hook", e); }

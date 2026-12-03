@@ -11,7 +11,8 @@
 //   _CFTiles : per tile (world x, world z, base height, 1 = wall tile). Wall tiles lie in a wall's
 //              plane; their bed is the wall's world height, so blood runs down them.
 //   _CFNbr   : tilesPerRow x tilesPerRow, per tile the atlas index of its L R D U neighbour (-1 = none)
-//   _CFSplats: 64 x 2. Row 0 = (centre px x, centre px y, sigma px, amplitude m), row 1 = (tile index)
+//   _CFSplats: 256 x 2. Row 0 = (centre px x, centre px y, sigma px, amplitude m), row 1 = (tile index),
+//              sorted by tile; _CFSplatRange (tilesPerRow^2) gives each tile its (first, count)
 //
 // Every pass draws quads whose vertex xy is the 0..1 position inside _CFRect (in atlas uv),
 // and writes clip space directly so no camera matrices are needed.
@@ -31,7 +32,8 @@ Shader "Hidden/CarlFlow/Sim"
         sampler2D _CFSplats;
         sampler2D _CFSrc;
         sampler2D _CFShowTex;   // smoothed depth (stats only)
-        sampler2D _CFPush;      // 32 x 2. Row 0 = (world x, world z, radius m, strength), row 1 = (vel x, vel z, floor y, press 0..1)
+        sampler2D _CFPush;      // 32 x 3. Row 0 = (world x, world z, radius m, strength), row 1 = (vel x, vel z, floor y, press 0..1), row 2 = (last frame's x, z)
+        sampler2D _CFPushMask;  // tiles-per-row^2: which pushers reach each tile (r = bits 0-15, g = bits 16-31)
         sampler2D _CFTiles;     // tiles-per-row^2: (world x, world z) of each tile's corner
         sampler2D _CFStateOld;  // the state before this step (ripples are excited by changes)
         sampler2D _CFWave;      // visual ripples: x = surface offset (m), y = its velocity (m/s)
@@ -48,7 +50,9 @@ Shader "Hidden/CarlFlow/Sim"
         float4 _CFFluid;      // x = yield depth, y = front depth, z = mobility power, w = clot seconds
         float4 _CFDry;        // x = evaporation m/s, y = drying m/s after clot, z = stain per wetting, w = oxidise seconds
         float4 _CFStatsSize;  // xy = stats target size in px
-        float  _CFSplatCount;
+        float  _CFSplatCount;   // splats this frame (0 on all but the frame's first step)
+        sampler2D _CFSplatRange; // per tile: x = first splat, y = how many (splats are sorted by tile)
+        #define MAX_SPLATS 1024.0 // width of _CFSplats (FlowCore.MaxSplats)
 
         #define WALL 500.0
         // a floor cell this much (m) lower than its neighbour is below a sheer drop (a step, a
@@ -61,13 +65,18 @@ Shader "Hidden/CarlFlow/Sim"
         #define FLOW_GAIN 6.5
         #define MAX_PUSH 32
 
+        // The tile a cell is in, and that tile's texel in the per-tile tables. Cells are never
+        // negative, so this divides unsigned: GPUs do signed integer division the slow way, and
+        // these run several times for every cell in every pass.
+        int2 TileOf(int2 p) { return (int2)((uint2)p / (uint)_CFAtlas.z); }
+        float4 TileTexel(int2 t) { return float4((t + 0.5) / _CFAtlas.w, 0, 0); }
+
         // world x/z of a cell's centre
         float2 CellWorld(int2 p)
         {
-            int R = (int)_CFAtlas.z; int T = (int)_CFAtlas.w;
-            int2 tile = p / R;
-            float2 origin = tex2Dlod(_CFTiles, float4((tile + 0.5) / (float)T, 0, 0)).xy;
-            return origin + ((p - tile * R) + 0.5) * _CFSim.z;
+            int2 tile = TileOf(p);
+            float2 origin = tex2Dlod(_CFTiles, TileTexel(tile)).xy;
+            return origin + ((p - tile * (int)_CFAtlas.z) + 0.5) * _CFSim.z;
         }
 
         struct appdata { float4 vertex : POSITION; float2 uv : TEXCOORD0; };
@@ -109,18 +118,15 @@ Shader "Hidden/CarlFlow/Sim"
 
         float TileIndexOf(int2 p)
         {
-            int R = (int)_CFAtlas.z; int T = (int)_CFAtlas.w;
-            int2 t = p / R;
-            return (float)(t.y * T + t.x);
+            int2 t = TileOf(p);
+            return t.y * _CFAtlas.w + t.x;
         }
 
         // Wall tiles (flag in _CFTiles .w) lie in a wall's plane: their bed is the world height of
         // the wall at each cell, so blood runs down them like down a steep slope.
         bool TileIsWall(int2 p)
         {
-            int R = (int)_CFAtlas.z; int T = (int)_CFAtlas.w;
-            int2 t = p / R;
-            return tex2Dlod(_CFTiles, float4((t + 0.5) / (float)T, 0, 0)).w > 0.5;
+            return tex2Dlod(_CFTiles, TileTexel(TileOf(p))).w > 0.5;
         }
 
         // Faint channels in a floor (wear, scratches, grout): thin wandering lines a few cm
@@ -161,7 +167,7 @@ Shader "Hidden/CarlFlow/Sim"
         //           row 1 = (tile index, froth 0..1, end px x, end px y); end = start for a point.
         float SplatAmount(int k, int2 p, float myTile, out float froth)
         {
-            float u = (k + 0.5) / 64.0;
+            float u = (k + 0.5) / MAX_SPLATS;
             float4 a = tex2Dlod(_CFSplats, float4(u, 0.25, 0, 0));
             float4 c = tex2Dlod(_CFSplats, float4(u, 0.75, 0, 0));
             froth = c.y;
@@ -174,20 +180,37 @@ Shader "Hidden/CarlFlow/Sim"
             return a.w * exp(-dot(dd, dd) / (2.0 * a.z * a.z));
         }
 
+        // The pushers (things moving through blood) whose path this frame comes near p's tile, as
+        // bits: cells only test those, not every pusher on the level.
+        uint PushMaskOf(int2 p)
+        {
+            float2 m = tex2Dlod(_CFPushMask, TileTexel(TileOf(p))).xy;
+            return (uint)(m.x + 0.5) | ((uint)(m.y + 0.5) << 16);
+        }
+
+        // This frame's splats that land on p's tile: (first, count). Only the frame's first step
+        // adds them; every other step (and a frame without any) gets (0, 0) and skips the loop.
+        int2 SplatRange(int2 p)
+        {
+            if (_CFSplatCount < 0.5) return int2(0, 0);
+            float2 r = tex2Dlod(_CFSplatRange, TileTexel(TileOf(p))).xy;
+            return int2(r + 0.5);
+        }
+
         // Neighbouring cell in direction d, crossing into the neighbour tile when needed.
         bool Nb(int2 p, int d, out int2 q)
         {
-            int R = (int)_CFAtlas.z; int T = (int)_CFAtlas.w;
-            int2 tile = p / R;
+            int R = (int)_CFAtlas.z;
+            int2 tile = TileOf(p);
             int2 l = (p - tile * R) + DirOf(d);
             q = tile * R + l;
             if (l.x >= 0 && l.y >= 0 && l.x < R && l.y < R) return true;
-            float4 nb = tex2Dlod(_CFNbr, float4((tile + 0.5) / (float)T, 0, 0));
+            float4 nb = tex2Dlod(_CFNbr, TileTexel(tile));
             float idx = Comp(nb, d);
             if (idx < -0.5) return false;
-            int ii = (int)(idx + 0.5);
+            uint ii = (uint)(idx + 0.5), T = (uint)_CFAtlas.w;
             int2 nt = int2(ii % T, ii / T);
-            l = (l + R) % R;
+            l = (int2)((uint2)(l + R) % (uint)R);
             q = nt * R + l;
             return true;
         }
@@ -301,13 +324,15 @@ Shader "Hidden/CarlFlow/Sim"
                 // leaves a smear; streaks across the direction of motion make the smear streaky.
                 // Something pressing down squeezes blood out sideways. Clotted blood barely moves.
                 int np = (int)_CFPushCount;
-                if (np > 0 && !onWall)                             // things push blood on floors only
+                uint pm = np > 0 && !onWall ? PushMaskOf(p) : 0u;
+                if (pm != 0u)                                      // things push blood on floors only
                 {
                     float2 cw = CellWorld(p);
                     float clotK = saturate(1.0 - 0.85 * s.z / _CFFluid.w);
                     float4 add = 0;
                     [loop] for (int k = 0; k < np; k++)
                     {
+                        if (((pm >> (uint)k) & 1u) == 0u) continue;   // nowhere near this tile
                         float u = (k + 0.5) / MAX_PUSH;
                         float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
                         float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));
@@ -363,7 +388,7 @@ Shader "Hidden/CarlFlow/Sim"
 
                 float dt = _CFSim.x;
                 float myTile = TileIndexOf(p);
-                int n = (int)_CFSplatCount;
+                int2 sr = SplatRange(p);
                 float inF = 0;
                 [unroll] for (int d = 0; d < 4; d++)
                 {
@@ -381,7 +406,7 @@ Shader "Hidden/CarlFlow/Sim"
 
                 // fresh blood from the game
                 float added = 0;
-                [loop] for (int k = 0; k < n; k++)
+                [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
                     float froth;
                     added += SplatAmount(k, p, myTile, froth);
@@ -620,9 +645,9 @@ Shader "Hidden/CarlFlow/Sim"
                 }
                 float m = fO * hO + dt * (inFroth - outF * fO);
 
-                int n = (int)_CFSplatCount;
+                int2 sr = SplatRange(p);
                 float myTile = TileIndexOf(p);
-                [loop] for (int k = 0; k < n; k++)
+                [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
                     float froth;
                     float add = SplatAmount(k, p, myTile, froth);
@@ -730,11 +755,13 @@ Shader "Hidden/CarlFlow/Sim"
 
                 // things moving through it tear it (floors only)
                 int np = (int)_CFPushCount;
-                if (np > 0 && !TileIsWall(p))
+                uint pm = np > 0 && !TileIsWall(p) ? PushMaskOf(p) : 0u;
+                if (pm != 0u)
                 {
                     float2 cw = CellWorld(p);
                     [loop] for (int n = 0; n < np; n++)
                     {
+                        if (((pm >> (uint)n) & 1u) == 0u) continue;   // nowhere near this tile
                         float u = (n + 0.5) / MAX_PUSH;
                         float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
                         float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));

@@ -36,7 +36,9 @@ Shader "Hidden/CarlFlow/Surface"
         GrabPass { "_CFGrab" }
 
         CGPROGRAM
-        #pragma surface surf Blood vertex:vert addshadow noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap keepalpha
+        // (no addshadow: a 3 mm film casts no shadow worth drawing, and its shadow-caster pass put
+        // every tile's full mesh through the camera's depth pre-pass a second time each frame)
+        #pragma surface surf Blood vertex:vert noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap keepalpha
         #pragma target 3.5
         #include "UnityPBSLighting.cginc"
 
@@ -58,9 +60,12 @@ Shader "Hidden/CarlFlow/Surface"
         float  _CFCell;          // cell size in metres
         float4 _TileRect;        // xy = atlas uv of the tile's first texel corner, zw = atlas uv size of a tile
         float4 _TileInfo;        // x = 1 on a wall tile: the mesh stands in the wall's plane (local x along the wall, y out of it, z up it)
+                                 // y = 1 on a ceiling tile, z = spacing of this tile's mesh points in tile uv (coarser far away; 0 = _CFGridStep)
         float  _Lift;
-        float  _CFGridStep;      // spacing of the tile mesh's points in tile uv
+        float  _CFGridStep;      // spacing of the full-detail tile mesh's points in tile uv
 
+        #define PEAK_REFL 0.45   // most of the surroundings a wet pool mirrors (was 0.65: too bright)
+        #define PEAK_SOFT 0.8    // how hard the brightest highlights are held down (0 = not at all)
         #define WALL_THICK 0.4   // films on walls are drawn this much thinner than pools on floors
         #define WALL_EDGE 1.0    // outline threshold on walls (higher made small drops vanish)
         #define WALL_FROTH 0.6   // froth on walls clings in a flatter layer than heaps on floors
@@ -81,11 +86,12 @@ Shader "Hidden/CarlFlow/Surface"
             float3 V = normalize(wpos - _WorldSpaceCameraPos);
             float3 R = reflect(V, nrm);
             if (R.y < -0.2 && !OnWall()) return 0;           // into the floor
+            // (16 steps of 1.4x reach ~4.4 m; past 4 m a reflection is faded out anyway)
             float d0 = 0.0, d = 0.02;
             bool found = false;
-            [loop] for (int i = 0; i < 20; i++)
+            [loop] for (int i = 0; i < 16; i++)
             {
-                d *= 1.32;
+                d *= 1.4;
                 float4 cp = mul(UNITY_MATRIX_VP, float4(wpos + R * d, 1.0));
                 if (cp.w <= 0.02) break;
                 float2 uv = ComputeScreenPos(cp).xy / cp.w;
@@ -347,11 +353,12 @@ Shader "Hidden/CarlFlow/Surface"
             half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
             c.rgb += s.Albedo * (0.75 + 0.25 * amb);
 
+            half3 spec = 0;
             // no direct light reaches the pools here: a soft light above stands in for glints
             if (dot(Lc, half3(0.3, 0.59, 0.11)) < 0.01)
             {
                 L = normalize(half3(0.25, 1.0, 0.35));
-                Lc = gi.indirect.diffuse * 1.6 + 0.15;
+                Lc = gi.indirect.diffuse * 1.2 + 0.1;
             }
 
             // sharp reflection of the room, strong only at low angles (Fresnel, F0 of a liquid)
@@ -359,12 +366,16 @@ Shader "Hidden/CarlFlow/Surface"
             half F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
             // (s.Specular: how much of it is left to the room's probe; the rest was found on
             // screen and is already added as Emission, see ScreenReflection)
-            c.rgb += gi.indirect.specular * min(F * 1.4, 0.65) * s.Gloss * s.Specular;
+            spec += gi.indirect.specular * min(F * 1.2, PEAK_REFL) * s.Gloss * s.Specular;
             #endif
 
             // soft wet glint on top
             half nh = saturate(dot(n, normalize(L + viewDir)));
-            c.rgb += Lc * (pow(nh, 120.0) * 0.9 + pow(nh, 20.0) * 0.08) * s.Gloss;
+            spec += Lc * (pow(nh, 120.0) * 0.55 + pow(nh, 20.0) * 0.06) * s.Gloss;
+
+            // soft shoulder: faint sheen is kept as it is, the brightest highlights are held down
+            // (at full strength they burnt to a pinkish white on the red)
+            c.rgb += spec / (1.0 + spec * PEAK_SOFT);
 
             c.a = s.Alpha;
             return c;
@@ -391,16 +402,23 @@ Shader "Hidden/CarlFlow/Surface"
             if (abs(b) < 500.0)
             {
                 float cv = Bilin(_CFShowTex, tuv).r;
-                float dsp = Disp(cv, EdgeAt(wpv) * (wallT ? WALL_EDGE : 1.0)) * (wallT ? WALL_THICK : 1.0) + Bead(cv);
-                // froth heaps up into mounds on top of the blood
-                if (_CFFrothLook.x > 0) dsp += FrothHeight(wpv, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
+                float dsp = 0;
+                // (bare floor, the most of every tile: no blood to lift, skip the edge noise)
+                if (cv > 0)
+                {
+                    dsp = Disp(cv, EdgeAt(wpv) * (wallT ? WALL_EDGE : 1.0)) * (wallT ? WALL_THICK : 1.0) + Bead(cv);
+                    // froth heaps up into mounds on top of the blood
+                    if (_CFFrothLook.x > 0) dsp += FrothHeight(wpv, FrothAmount(tuv) * saturate(cv / WET_DEPTH)) * (wallT ? WALL_FROTH : 1.0);
+                }
                 y = b + dsp + _Lift;
             }
             v.vertex.y = y - objY;
 
-            // compare the surface with the 8 neighbouring mesh points (inside this tile)
+            // compare the surface with the 8 neighbouring mesh points (inside this tile); a coarser
+            // mesh (far tiles) spans more cells per step, so it may rise more before it is a cliff
             float cliff = abs(b) < 500.0 ? 0.0 : 1.0;
-            float gs = _CFGridStep;
+            float gs = _TileInfo.z > 0 ? _TileInfo.z : _CFGridStep;
+            float jump = CLIFF_JUMP * max(1.0, gs * _CFAtlas.z);
             float2 st[8] = { float2(gs, 0), float2(-gs, 0), float2(0, gs), float2(0, -gs),
                              float2(gs, gs), float2(-gs, -gs), float2(gs, -gs), float2(-gs, gs) };
             [unroll] for (int k = 0; k < 8; k++)
@@ -412,7 +430,7 @@ Shader "Hidden/CarlFlow/Surface"
                 // the mesh (gaps sit on the plane), and the pixels over it are clipped anyway, so
                 // blood is drawn right up to the edge, meeting the pool spilling over it.
                 if (abs(bn.y) > 500.0) { if (!wallT) cliff = 1.0; }
-                else if (abs(bn.x - b) > CLIFF_JUMP) cliff = 1.0;
+                else if (abs(bn.x - b) > jump) cliff = 1.0;
             }
             o.cliff = cliff;
             v.normal = float3(0, 1, 0);
@@ -597,7 +615,7 @@ Shader "Hidden/CarlFlow/Surface"
             float rim = 1.0 - saturate(Disp(c, edge) / max(_CFDepth.x, 1e-6));
 
             o.Albedo = lerp(dried, fresh, wet) * tone * _CFTint.x;
-            o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.6 * rim * wet)
+            o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.35 * rim * wet)
                     * lerp(1.0, 0.35, rimDry)
                     * lerp(1.0, 0.25, skin);                    // a skin is satin, not a mirror
 
@@ -608,8 +626,9 @@ Shader "Hidden/CarlFlow/Surface"
             float4 refl = ScreenReflection(IN.worldPos, nWorld);
             float3 toEye = normalize(_WorldSpaceCameraPos - IN.worldPos);
             float Fr = 0.02 + 0.98 * pow(1.0 - saturate(dot(nWorld, toEye)), 5.0);
-            float reflW = min(Fr * 1.4, 0.65) * o.Gloss * _CFReflect.x * wet * refl.a;
-            o.Emission = refl.rgb * reflW;
+            float reflW = min(Fr * 1.2, PEAK_REFL) * o.Gloss * _CFReflect.x * wet * refl.a;
+            float3 mirrored = refl.rgb * reflW;
+            o.Emission = mirrored / (1.0 + mirrored * PEAK_SOFT);       // same soft shoulder as the glints
             o.Specular = 1.0 - saturate(refl.a * _CFReflect.x * wet);     // the probe's share
 
             if (froth > 0.001)

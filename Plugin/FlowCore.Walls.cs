@@ -454,34 +454,106 @@ internal sealed partial class FlowCore
     // height of that surface, its offset how far out it stands), with open air in front of it.
     // Anything else is a drop-off: no wall there (a doorway, past a corner), or something in
     // front of it (the floor, a shelf, a box against the wall).
-    private void BakeWallRow(Tile t, int z)
+    // One cell; returns the physics queries it took. Wall tiles are scanned like floors (see
+    // FlowCore.BakeTile): a coarse lattice of these, then 8 x 8 blocks filled in (BakeWallBlock)
+    // where the wall is flat and clear, else cell by cell. (0.5.4 and before: every cell, ~33k
+    // queries per tile, which held up everything else when a spray hit several walls.)
+    private int ScanWallCell(Tile t, int x, int z)
     {
         var n = t.N;
         var back = new Vector3(-n.x, -n.y, -n.z);
-        for (int x = 0; x < R; x++)
+        var s = WallPoint(t, x + 0.5f, z + 0.5f, 0f);
+        var from = new Vector3(s.x + n.x * WallProbe, s.y + n.y * WallProbe, s.z + n.z * WallProbe);
+        float bed = Void, off = 0f;
+        int queries = 1;
+        if (Physics.Raycast(from, back, out RaycastHit hit, WallProbe * 2f, bakeMask, QueryTriggerInteraction.Ignore))
         {
-            var s = WallPoint(t, x + 0.5f, z + 0.5f, 0f);
-            var from = new Vector3(s.x + n.x * WallProbe, s.y + n.y * WallProbe, s.z + n.z * WallProbe);
-            float bed = Void, off = 0f;
-            if (Physics.Raycast(from, back, out RaycastHit hit, WallProbe * 2f, bakeMask, QueryTriggerInteraction.Ignore))
+            var hn = hit.normal;
+            if (hn.x * n.x + hn.y * n.y + hn.z * n.z > 0.8f && !IsLoose(hit))
             {
-                var hn = hit.normal;
-                if (hn.x * n.x + hn.y * n.y + hn.z * n.z > 0.8f && !IsLoose(hit))
+                var hp = hit.point;
+                var front = new Vector3(hp.x + n.x * 0.012f, hp.y + n.y * 0.012f, hp.z + n.z * 0.012f);
+                queries++;
+                if (!Physics.CheckSphere(front, 0.006f, bakeMask, QueryTriggerInteraction.Ignore))
                 {
-                    var hp = hit.point;
-                    var front = new Vector3(hp.x + n.x * 0.012f, hp.y + n.y * 0.012f, hp.z + n.z * 0.012f);
-                    if (!Physics.CheckSphere(front, 0.006f, bakeMask, QueryTriggerInteraction.Ignore))
-                    {
-                        // ceilings: only a tiny unevenness, so blood creeps into slightly low spots
-                        // and gathers there into hanging drops (walls: ridges that make runs wander)
-                        bed = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
-                        off = (hp.x - s.x) * n.x + (hp.y - s.y) * n.y + (hp.z - s.z) * n.z;
-                    }
+                    // ceilings: only a tiny unevenness, so blood creeps into slightly low spots
+                    // and gathers there into hanging drops (walls: ridges that make runs wander)
+                    bed = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
+                    off = (hp.x - s.x) * n.x + (hp.y - s.y) * n.y + (hp.z - s.z) * n.z;
                 }
             }
-            t.Bed[z * R + x] = bed;
-            t.Off[z * R + x] = off;
         }
+        t.Bed[z * R + x] = bed;
+        t.Off[z * R + x] = off;
+        return queries;
+    }
+
+    private const float FlatWallBlock = 0.004f;    // corners this close to one plane: one flat piece of wall
+
+    // One 8 x 8 block of a wall tile; returns the physics queries it took.
+    private int BakeWallBlock(Tile t, int bx, int bz)
+    {
+        int x0 = bx * BakeBlock, z0 = bz * BakeBlock;
+        int x1 = Math.Min(x0 + BakeBlock, R) - 1, z1 = Math.Min(z0 + BakeBlock, R) - 1;
+        int cx0 = LatticeCell(bx), cx1 = LatticeCell(bx + 1), cz0 = LatticeCell(bz), cz1 = LatticeCell(bz + 1);
+        int i00 = cz0 * R + cx0, i10 = cz0 * R + cx1, i01 = cz1 * R + cx0, i11 = cz1 * R + cx1;
+        bool open00 = t.Bed[i00] > Void + 1f, open10 = t.Bed[i10] > Void + 1f, open01 = t.Bed[i01] > Void + 1f, open11 = t.Bed[i11] > Void + 1f;
+        float o00 = t.Off[i00], o10 = t.Off[i10], o01 = t.Off[i01], o11 = t.Off[i11];
+        float lo = Math.Min(Math.Min(o00, o10), Math.Min(o01, o11));
+        float hi = Math.Max(Math.Max(o00, o10), Math.Max(o01, o11));
+        float cu = (x0 + x1 + 1) * 0.5f, cv = (z0 + z1 + 1) * 0.5f;            // block centre, in cells
+        float hu = (x1 + 1 - x0) * 0.5f * cell, hv = (z1 + 1 - z0) * 0.5f * cell;
+        var rot = BasisRotation(t.U, t.N, t.V);                               // box x = U, y = N, z = V
+        int queries = 0;
+
+        if (open00 && open10 && open01 && open11 && hi - lo <= FlatWallBlock)
+        {
+            // flat wall at the corners: is anything in front of the block, out to where the rays start?
+            float near = hi + 0.003f, far = WallProbe + 0.002f;
+            if (far - near > 0.004f)
+            {
+                queries++;
+                var c = WallPoint(t, cu, cv, (near + far) * 0.5f);
+                if (!BoxBlocked(c, new Vector3(hu, (far - near) * 0.5f, hv), rot))
+                {
+                    float sx = cx1 > cx0 ? 1f / (cx1 - cx0) : 0f, sz = cz1 > cz0 ? 1f / (cz1 - cz0) : 0f;
+                    for (int z = z0; z <= z1; z++)
+                    {
+                        float fz = (z - cz0) * sz;
+                        for (int x = x0; x <= x1; x++)
+                        {
+                            float fx = (x - cx0) * sx;
+                            float a = o00 + (o10 - o00) * fx, b = o01 + (o11 - o01) * fx;
+                            float off = a + (b - a) * fz;
+                            var hp = WallPoint(t, x + 0.5f, z + 0.5f, off);
+                            t.Off[z * R + x] = off;
+                            t.Bed[z * R + x] = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));   // as ScanWallCell
+                        }
+                    }
+                    bakeBlocksFilled++;
+                    return queries;
+                }
+            }
+        }
+        else if (!open00 && !open10 && !open01 && !open11)
+        {
+            // no wall at any corner: if nothing at all is within reach of the plane, none in between
+            queries++;
+            if (!BoxBlocked(WallPoint(t, cu, cv, 0f), new Vector3(hu, WallProbe, hv), rot))
+            {
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1; x++) { t.Bed[z * R + x] = Void; t.Off[z * R + x] = 0f; }
+                bakeBlocksFilled++;
+                return queries;
+            }
+        }
+
+        // an edge, a corner, a pipe, something against the wall: every cell (the corners are done)
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+                if (!IsLatticeCell(x) || !IsLatticeCell(z)) queries += ScanWallCell(t, x, z);
+        bakeBlocksScanned++;
+        return queries;
     }
 
     // Invisible unevenness of a wall (only the sim sees it; the surface is drawn where the wall

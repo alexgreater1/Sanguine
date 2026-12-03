@@ -54,9 +54,12 @@ internal static class SanguineMenu
 
     private static readonly string[] PrintChoices = { "Auto", "Paws", "Shoes", "Off" };
 
+    // LabHUD.FoldRow returns true only in the event its header is clicked (a toggle request), not
+    // whether the section is open: the caller keeps the open state. (0.5.0-0.5.2 assigned its
+    // result, so both sections snapped shut every frame and could never be opened.)
     private static void Draw(LabHUD hud, Rect body)
     {
-        mainOpen = hud.FoldRow(body, $"Sanguine {Plugin.Version}: fluid blood", mainOpen);
+        if (hud.FoldRow(body, $"Sanguine {Plugin.Version}: fluid blood", mainOpen)) mainOpen = !mainOpen;
         if (mainOpen)
         {
             bool wallsAndCeilings = Settings.WallBlood.Value && Settings.CeilingBlood.Value;
@@ -66,24 +69,30 @@ internal static class SanguineMenu
             StyleRow(hud, body);
             Thickness(hud, body);
             Number(hud, body, "Amount", Settings.VolumeScale, 0.1f, 3f, 0.05f, v => $"{v:0.00}x", "How much blood each wound leaves");
-            Number(hud, body, "Pool height", Settings.SpreadDepth, 0f, 0.004f, 0.0001f, v => $"{v * 1000f:0.0} mm", "Higher: smaller, taller pools. 0: spreads into a film");
-            Number(hud, body, "Drying speed", Settings.DryingSpeed, 0f, 3f, 0.05f, v => v <= 0.001f ? "Never" : $"{v:0.00}x", "How soon it clots, darkens and dries. 0: stays fresh");
+            Number(hud, body, "Pool height", Settings.SpreadDepth, 0f, 0.004f, 0.0001f, v => $"{v * 1000f:0.0} mm", "Higher: smaller, taller pools. 0: spreads into a thin film");
+            Number(hud, body, "Drying speed", Settings.DryingSpeed, 0f, 10f, 0.05f, v => v <= 0.001f ? "Never" : $"{v:0.00}x",
+                   "Clots, darkens and dries in ~3 min at 1x, ~20 s at 10x. 0: stays fresh");
             Gravity(hud, body);
             Number(hud, body, "Splatter", Settings.SplatterVariation, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Random drop sizes and satellite droplets");
+            Number(hud, body, "Spatter", Settings.SpatterAmount, 0f, 4f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x",
+                   FlowCore.AllBloodActive ? "Size and spray of the game's drop splats, mist and prints" : "Works while all blood is fluid");
             Switch(hud, body, "Blood on walls", Settings.WallBlood, "Clings, runs down in streaks and drips off");
             Switch(hud, body, "Blood on ceilings", Settings.CeilingBlood, "Sticks, gathers into drops and drips down");
             Switch(hud, body, "Splashes", Settings.Splashes, "Hits into pools throw droplets out");
             Choice(hud, body, "Footprints", Settings.Footprints, PrintChoices, "Auto: cat paws with CARL Silly Cat, shoes otherwise");
         }
 
-        lookOpen = hud.FoldRow(body, "Sanguine: look", lookOpen);
+        if (hud.FoldRow(body, "Sanguine: look", lookOpen)) lookOpen = !lookOpen;
         if (lookOpen)
         {
             Number(hud, body, "Shine", Settings.Shine, 0f, 1f, 0.05f, v => $"{v * 100f:0}%", "Wet reflections and glints");
             Number(hud, body, "Brightness", Settings.Brightness, 0.3f, 2f, 0.05f, v => $"{v:0.00}x", "Lower: darker blood");
-            Number(hud, body, "Clot skin", Settings.ClotSkin, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Old pools skin over; it tears when disturbed");
-            Number(hud, body, "Tendrils", Settings.PoolTendrils, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%", "Pools reach out in tendrils instead of circles");
-            Number(hud, body, "Lung froth", Settings.LungFroth, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pink froth from lung and airway wounds");
+            Number(hud, body, "Clot skin", Settings.ClotSkin, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools sitting ~30-70 s (sooner with faster drying) skin over; it tears when disturbed");
+            Number(hud, body, "Tendrils", Settings.PoolTendrils, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%", "Spreading pools reach out in tendrils instead of circles");
+            Number(hud, body, "Lung froth", Settings.LungFroth, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pink froth from lung and airway wounds (chest shots)");
+            Switch(hud, body, "Fluid droplets", Settings.FluidDroplets,
+                   FlowCore.AllBloodActive ? "Blood in the air drawn as the same fluid as the pools" : "Works while all blood is fluid");
+            Number(hud, body, "Droplet size", Settings.DropletSize, 0.5f, 4f, 0.05f, v => $"{v:0.00}x", "How big flying drops look (2x matches their splats)");
             Number(hud, body, "Reflections", Settings.Reflections, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%", "Mirror images in wet blood (0: a bit faster)");
             ResetButton(hud, body);
         }
@@ -115,7 +124,7 @@ internal static class SanguineMenu
         float v = Math.Clamp(Settings.Thickness.Value, ThickMin, ThickMin * ThickSpan);
         float u = MathF.Log(v / ThickMin) / MathF.Log(ThickSpan);
         string shown = Settings.Thickness.Value < 10f ? $"{Settings.Thickness.Value:0.0}x" : $"{Settings.Thickness.Value:0}x";
-        float nu = hud.SliderRow(body, "Thickness", u, 0f, 1f, shown, "Low runs like water, high creeps like syrup or jelly");
+        float nu = hud.SliderRow(body, "Thickness", u, 0f, 1f, shown, "Low runs out like water; max holds together in tall blobs, like jelly");
         if (float.IsNaN(nu) || MathF.Abs(nu - u) < 0.002f) return;
         float nv = ThickMin * MathF.Pow(ThickSpan, Math.Clamp(nu, 0f, 1f));
         nv = nv < 10f ? MathF.Round(nv * 10f) / 10f : MathF.Round(nv);
@@ -191,8 +200,9 @@ internal static class SanguineMenu
         // Realistic is the defaults: Reset gets it back too
         new() { Name = "Realistic",   Thickness = 4f,  Amount = 0.7f, Pool = 0.0012f, Drying = 1f,   Gravity = G,    Splatter = 1f,   Shine = 0.6f,  Tendrils = 1f,   Skin = 1f },
         new() { Name = "Runny",       Thickness = 1f,  Amount = 0.7f, Pool = 0.0005f, Drying = 1f,   Gravity = G,    Splatter = 1.3f, Shine = 0.75f, Tendrils = 1f,   Skin = 0.6f },
-        new() { Name = "Syrupy",      Thickness = 10f, Amount = 0.8f, Pool = 0.0022f, Drying = 0.8f, Gravity = G,    Splatter = 0.8f, Shine = 0.8f,  Tendrils = 0.6f, Skin = 1.2f },
-        new() { Name = "Jelly",       Thickness = 25f, Amount = 0.9f, Pool = 0.0035f, Drying = 0.5f, Gravity = G,    Splatter = 0.5f, Shine = 0.9f,  Tendrils = 0.2f, Skin = 0.4f },
+        // (Thickness itself now makes thick blood hold together, so these no longer raise Pool height much)
+        new() { Name = "Syrupy",      Thickness = 10f, Amount = 0.8f, Pool = 0.0014f, Drying = 0.8f, Gravity = G,    Splatter = 0.8f, Shine = 0.8f,  Tendrils = 0.6f, Skin = 1.2f },
+        new() { Name = "Jelly",       Thickness = 25f, Amount = 0.9f, Pool = 0.0015f, Drying = 0.5f, Gravity = G,    Splatter = 0.5f, Shine = 0.9f,  Tendrils = 0.2f, Skin = 0.4f },
         new() { Name = "Never dries", Thickness = 4f,  Amount = 0.7f, Pool = 0.0012f, Drying = 0f,   Gravity = G,    Splatter = 1f,   Shine = 0.6f,  Tendrils = 1f,   Skin = 1f },
         new() { Name = "Blood bath",  Thickness = 3f,  Amount = 2.5f, Pool = 0.001f,  Drying = 0.7f, Gravity = G,    Splatter = 2f,   Shine = 0.7f,  Tendrils = 1f,   Skin = 1f },
         new() { Name = "Low gravity", Thickness = 4f,  Amount = 0.7f, Pool = 0.0012f, Drying = 1f,   Gravity = 2.45f, Splatter = 1f,  Shine = 0.6f,  Tendrils = 1f,   Skin = 1f },

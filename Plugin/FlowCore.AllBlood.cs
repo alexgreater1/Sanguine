@@ -17,7 +17,12 @@ namespace CarlFlow;
 ///    piece, and LabEffects.SmearEnd); on walls Sanguine's own wall smears already do that.
 ///    Not LabEffects.SmearCut / SmearSegment / SmearLay: they pass a SmearPiece (a struct holding
 ///    a Collider) by ref, and a Harmony hook on such a method crashes the game,
-///  * other characters' footprints (LabEffects.Footprint): drawn as Sanguine's shoe prints.
+///  * other characters' footprints (LabEffects.Footprint): drawn as Sanguine's shoe prints,
+///  * drops the game only paints where they land (BloodShapes.Splat in LabEffects.LandOn, and
+///    LabEffects.Deposit calls on floors that never reach BloodPools.Deposit) and prints of
+///    bloody bodies pressed on floors (LabEffects.Print). Floor blood the fluid already got this
+///    frame at the same spot is not fed twice (GameHooks.NoteFloorFed). SpatterAmount makes the
+///    splats, spray and mist bigger and splashier, like the game's own exaggerated splatter.
 /// Nothing is removed from the game: turned off, every hidden batch shows again. It needs fluid
 /// on walls and ceilings (WallBlood, CeilingBlood), or those would be left with no blood at all.
 /// </summary>
@@ -30,10 +35,18 @@ internal sealed partial class FlowCore
     private struct MistShot { public Vector3 Origin, Axis; public float Spread, Reach; public int Rays; }
     private struct GameSmear { public Vector3 A, B; public float Width, Ml; public bool FindFloor; }
     private struct OtherPrint { public Vector3 P, N, F; public float Length, Width, Side, Amount; }
+    private struct GameSplat { public Vector3 P, U; public float D, Mm, Cover; }
+    private struct GamePrint { public Vector3 P; public float Radius, Ml; }
     private static readonly List<MistShot> mists = new();
     private static readonly List<GameSmear> gameSmears = new();
     private static readonly List<OtherPrint> otherPrints = new();
+    private static readonly List<GameSplat> gameSplats = new();
+    private static readonly List<GamePrint> gamePrints = new();
     private static int loggedMists, loggedSmears;
+    private static float smearBudget = SmearBudgetMax;              // ml the game's smears may still add
+    private const float SmearBudgetMax = 12f, SmearBudgetPerSecond = 6f;
+
+    private static float SpatterBoost => Math.Clamp(Settings.SpatterAmount.Value, 0f, 4f);
 
     // ---- the game's own marks ----
     private bool marksHidden, marksBroken;
@@ -41,7 +54,7 @@ internal sealed partial class FlowCore
     private int marksSeenCanvas, marksSeenSpeckles;
     private int marksHiddenCount, marksKeptCount;
 
-    private static int mistsSinceLog, mistSpecksSinceLog, gameSmearsSinceLog, otherPrintsSinceLog;
+    private static int mistsSinceLog, mistSpecksSinceLog, gameSmearsSinceLog, otherPrintsSinceLog, splatsLaidSinceLog, printsLaidSinceLog;
     private static float gameSmearMlSinceLog;
 
     // =====================================================================
@@ -99,14 +112,40 @@ internal sealed partial class FlowCore
         width = Math.Clamp(float.IsNaN(width) ? 0.05f : width, 0.01f, 0.4f);
         float film = Math.Clamp(float.IsNaN(mm) ? 0f : mm, 0f, 2f) * 0.001f;          // mm -> m
         float ml = len * width * film * 1e6f + Math.Clamp(float.IsNaN(extraMl) ? 0f : extraMl, 0f, 20f);
-        ml = Math.Min(ml, 6f);
+        ml = Math.Min(ml, findFloor ? 1.5f : 6f);
         if (ml < 0.002f) return;
+        // the game redraws smears often; what it adds is capped to a steady trickle per body drag
+        if (ml > smearBudget) { if (smearBudget < 0.01f) return; ml = smearBudget; }
+        smearBudget -= ml;
         if (Settings.DebugLog.Value && loggedSmears < 3)
         {
             loggedSmears++;
             Plugin.L.LogInfo($"Sanguine: game smear {len * 100f:0.#} cm long, {width * 100f:0.#} cm wide, {mm:0.###} mm film, +{extraMl:0.###} ml -> {ml:0.###} ml of fluid");
         }
         gameSmears.Add(new GameSmear { A = a, B = b, Width = width, Ml = ml, FindFloor = findFloor });
+    }
+
+    // BloodShapes.Splat: a drop the game paints where it lands (diameter D, film mm thick), with
+    // `u` the way it was travelling. Laid as a splat of that size, plus spray (SpatterAmount).
+    internal static void QueueGameSplat(Vector3 p, Vector3 u, float d, float mm, float cover)
+    {
+        if (failed || SpatterBoost <= 0f || gameSplats.Count >= 256) return;
+        if (float.IsNaN(p.x) || float.IsNaN(d) || float.IsNaN(mm)) return;
+        gameSplats.Add(new GameSplat { P = p, U = u, D = d, Mm = mm, Cover = cover });
+    }
+
+    // LabEffects.Print: a bloody body part pressed onto the floor (or a drop's print).
+    internal static void QueueGamePrint(Vector3 p, Vector3 n, Collider surface, float radius, float mm, float ml)
+    {
+        if (failed || SpatterBoost <= 0f || gamePrints.Count >= 128) return;
+        if (!WallSurfaceOk(surface)) return;
+        if (float.IsNaN(p.x) || float.IsNaN(radius)) return;
+        float r = Math.Clamp(radius > 0.5f ? radius * 0.001f : radius, 0.004f, 0.15f);
+        float m = float.IsNaN(ml) || ml <= 0f ? 0f : ml;
+        if (m <= 0f && mm > 0f) m = MathF.PI * r * r * Math.Clamp(mm, 0f, 3f) * 1000f;   // the film it leaves
+        m = Math.Clamp(m, 0f, 5f);
+        if (m < 0.002f) return;
+        gamePrints.Add(new GamePrint { P = p, Radius = r, Ml = m });
     }
 
     // LabEffects.Footprint for anyone but the player. True = Sanguine draws it (the game's is skipped).
@@ -125,6 +164,8 @@ internal sealed partial class FlowCore
         mists.Clear();
         gameSmears.Clear();
         otherPrints.Clear();
+        gameSplats.Clear();
+        gamePrints.Clear();
     }
 
     // =====================================================================
@@ -133,6 +174,17 @@ internal sealed partial class FlowCore
 
     private void ProcessAllBlood()
     {
+        smearBudget = Math.Min(SmearBudgetMax, smearBudget + SmearBudgetPerSecond * Time.deltaTime);
+        if (gameSplats.Count > 0)
+        {
+            foreach (var s in gameSplats) LayGameSplat(s);
+            gameSplats.Clear();
+        }
+        if (gamePrints.Count > 0)
+        {
+            foreach (var g in gamePrints) LayGamePrint(g);
+            gamePrints.Clear();
+        }
         if (mists.Count > 0)
         {
             foreach (var m in mists) SprayMist(m);
@@ -151,20 +203,25 @@ internal sealed partial class FlowCore
     }
 
     // Fine specks along rays through the mist's cone: big and close ones near the wound, fine
-    // and sparse further out, on floors, walls and ceilings alike.
+    // and sparse further out, on floors, walls and ceilings alike. Rays pass through bodies (the
+    // mist comes out of one). A ray that reaches nothing is a speck that flew on and fell: it
+    // lands on the floor below, so a headshot sprays the floor around it as the game's did.
     private void SprayMist(MistShot m)
     {
+        float amount = SpatterBoost;
+        if (amount <= 0f) return;
         var axis = Unit(m.Axis);
         if (Dot(axis, axis) < 0.5f) return;
         // the game's spread is a half-angle, in degrees if it is large
         float half = m.Spread > 3.2f ? m.Spread * (MathF.PI / 180f) : m.Spread;
         half = Math.Clamp(half, 0.05f, 1.3f);
-        float reach = Math.Clamp(m.Reach, 0.3f, 6f);
-        int n = Math.Clamp((int)MathF.Round(m.Rays * 0.35f), 6, 36);
+        float reach = Math.Clamp(m.Reach * (1f + 0.4f * amount), 0.4f, 6f);
+        int n = Math.Clamp((int)MathF.Round(m.Rays * 0.6f * amount), 4, 72);
         var side = MathF.Abs(axis.y) < 0.9f ? new Vector3(0f, 1f, 0f) : new Vector3(1f, 0f, 0f);
         var t1 = Unit(Cross(axis, side));
         var t2 = Cross(axis, t1);
-        const int mask = ~(1 << 2);                               // everything but Ignore Raycast
+        int mask = SurfacesMask();
+        float size = 0.6f + 0.4f * amount;
         for (int i = 0; i < n; i++)
         {
             float r = half * MathF.Sqrt((float)rng.NextDouble());
@@ -173,14 +230,82 @@ internal sealed partial class FlowCore
             var dir = Unit(new Vector3(axis.x * cr + t1.x * ca + t2.x * sa,
                                        axis.y * cr + t1.y * ca + t2.y * sa,
                                        axis.z * cr + t1.z * ca + t2.z * sa));
-            if (!Physics.Raycast(m.Origin, dir, out RaycastHit hit, reach, mask, QueryTriggerInteraction.Ignore)) continue;
-            if (!WallSurfaceOk(hit.collider)) continue;           // on a body or a prop: the game's own
-            float near = 1f - hit.distance / reach;
-            float ml = (0.003f + 0.025f * near * near) * (0.4f + 1.2f * (float)rng.NextDouble());
-            RouteSpeck(hit.point, hit.normal, ml);
+            float ml = (0.004f + 0.03f * (float)rng.NextDouble() * (float)rng.NextDouble()) * size;
+            if (Physics.Raycast(m.Origin, dir, out RaycastHit hit, reach, mask, QueryTriggerInteraction.Ignore))
+            {
+                if (!WallSurfaceOk(hit.collider)) continue;       // a prop that moves: the game's own
+                float near = 1f - hit.distance / reach;
+                RouteSpeck(hit.point, hit.normal, ml * (0.6f + 1.4f * near * near));
+                mistSpecksSinceLog++;
+                continue;
+            }
+            // flew on, slowed and fell: lands further out, under where it ran out of speed
+            float on = reach * (1f + 0.5f * (float)rng.NextDouble());
+            var end = new Vector3(m.Origin.x + dir.x * on, m.Origin.y + dir.y * reach, m.Origin.z + dir.z * on);
+            if (!Physics.Raycast(end, new Vector3(0f, -1f, 0f), out RaycastHit low, 4f, mask, QueryTriggerInteraction.Ignore)) continue;
+            if (low.normal.y < 0.5f || !WallSurfaceOk(low.collider)) continue;
+            Route(low.point, ml * 0.6f);
             mistSpecksSinceLog++;
         }
         mistsSinceLog++;
+    }
+
+    // everything but Ignore Raycast, bodies and the player
+    private static int SurfacesMask()
+    {
+        int mask = ~(1 << 2);
+        int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
+        if (body > 0) mask &= ~(1 << body);
+        if (player > 0) mask &= ~(1 << player);
+        return mask;
+    }
+
+    // A drop the game painted where it landed: a splat as wide as the game's (wider with more
+    // SpatterAmount), and spray thrown on the way it was going, with now and then a spine.
+    private void LayGameSplat(GameSplat s)
+    {
+        if (!FloorAt(s.P, out var at)) return;
+        float amount = SpatterBoost;
+        float d = s.D > 0.6f ? s.D * 0.001f : s.D;                 // metres (in case it is mm)
+        d = Math.Clamp(d, 0.004f, 0.25f) * MathF.Sqrt(amount);
+        float film = Math.Clamp(s.Mm, 0.03f, 2f);
+        float cover = Math.Clamp(float.IsNaN(s.Cover) ? 1f : s.Cover, 0.3f, 1f);
+        float ml = Math.Clamp(785.4f * d * d * film * cover, 0.004f, 4f);   // pi/4 D^2 x film (mm) -> ml
+        Route(at, ml * 0.75f, 0f, Math.Clamp(d * 0.3f, cell * 0.5f, 0.06f));
+
+        var u = new Vector3(s.U.x, 0f, s.U.z);
+        float ul = MathF.Sqrt(u.x * u.x + u.z * u.z);
+        bool aimed = ul > 0.2f && !float.IsNaN(ul);
+        float baseA = aimed ? MathF.Atan2(u.z, u.x) : (float)(rng.NextDouble() * Math.PI * 2);
+        float vary = Math.Clamp(Settings.SplatterVariation.Value, 0f, 2f);
+        int k = Math.Clamp((int)MathF.Round((2f + 4f * (float)rng.NextDouble()) * amount * (0.5f + 0.5f * vary)), 0, 14);
+        float rest = ml * 0.25f;
+        float fine = Math.Clamp(d * 0.08f, cell * 0.45f, 0.01f);
+        for (int i = 0; i < k; i++)
+        {
+            float a = baseA + Gauss() * (aimed ? 0.6f : 2f);
+            float far = (float)rng.NextDouble();
+            float dist = d * (0.6f + 2.4f * far * far) * (0.7f + 0.3f * amount);
+            var q = new Vector3(at.x + MathF.Cos(a) * dist, at.y, at.z + MathF.Sin(a) * dist);
+            Route(q, rest / k * (0.3f + 1.4f * (float)rng.NextDouble()), 0f, fine);
+        }
+        if (aimed && rng.NextDouble() < 0.3 * amount)
+        {
+            float len = d * (1.2f + 1.5f * (float)rng.NextDouble());
+            var dir = new Vector3(u.x / ul, 0f, u.z / ul);
+            SmearLine(new Vector3(at.x + dir.x * d * 0.4f, at.y, at.z + dir.z * d * 0.4f),
+                      new Vector3(at.x + dir.x * len, at.y, at.z + dir.z * len), ml * 0.1f);
+        }
+        splatsLaidSinceLog++;
+    }
+
+    // A bloody body part pressed onto the floor: a print of about its size.
+    private void LayGamePrint(GamePrint g)
+    {
+        if (!FloorAt(g.P, out var at)) return;
+        float ml = g.Ml * Math.Max(0.5f, SpatterBoost * 0.67f);
+        Route(at, ml, 0f, Math.Clamp(g.Radius * 0.6f, cell * 0.5f, 0.08f));
+        printsLaidSinceLog++;
     }
 
     // one fine speck, straight in (no satellites: it is already as fine as blood gets)
@@ -197,7 +322,7 @@ internal sealed partial class FlowCore
     // reads as a smeared band with drag lines in it rather than one even stripe.
     private void LayGameSmear(GameSmear g)
     {
-        if (g.FindFloor && !FloorUnder(Mid(g.A, g.B))) return;
+        if (g.FindFloor && !FloorAt(Mid(g.A, g.B), out _)) return;
         float dx = g.B.x - g.A.x, dz = g.B.z - g.A.z;
         float len = MathF.Sqrt(dx * dx + dz * dz);
         var across = len > 1e-4f ? new Vector3(-dz / len, 0f, dx / len) : new Vector3(1f, 0f, 0f);
@@ -218,16 +343,15 @@ internal sealed partial class FlowCore
 
     private static Vector3 Mid(Vector3 a, Vector3 b) => new((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f);
 
-    // A level floor right at p (not a body, the player or a prop that moves)?
-    private static bool FloorUnder(Vector3 p)
+    // A level floor right at p (not a body, the player or a prop that moves)? `at`: the point on it.
+    private static bool FloorAt(Vector3 p, out Vector3 at)
     {
-        int mask = ~(1 << 2);                                      // everything but Ignore Raycast
-        int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
-        if (body > 0) mask &= ~(1 << body);
-        if (player > 0) mask &= ~(1 << player);
+        at = p;
         var from = new Vector3(p.x, p.y + 0.06f, p.z);
-        if (!Physics.Raycast(from, new Vector3(0f, -1f, 0f), out RaycastHit hit, 0.14f, mask, QueryTriggerInteraction.Ignore)) return false;
-        return hit.normal.y >= 0.5f && WallSurfaceOk(hit.collider);
+        if (!Physics.Raycast(from, new Vector3(0f, -1f, 0f), out RaycastHit hit, 0.14f, SurfacesMask(), QueryTriggerInteraction.Ignore)) return false;
+        if (hit.normal.y < 0.5f || !WallSurfaceOk(hit.collider)) return false;
+        at = hit.point;
+        return true;
     }
 
     private void PlaceOtherPrint(OtherPrint o)
@@ -325,11 +449,13 @@ internal sealed partial class FlowCore
         $"all blood is fluid {(AllBloodActive ? "on" : "off")}{(marksBroken ? " (can't hide game stains)" : "")}: " +
         $"game stain batches hidden {marksHiddenCount} (on bodies and props, kept {marksKeptCount}), " +
         $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml), " +
-        $"others' footprints {otherPrintsSinceLog}";
+        $"others' footprints {otherPrintsSinceLog}, painted-only floor drops fed {GameHooks.FxFloorFed}, " +
+        $"game splats {GameHooks.SplatsSeen} (laid {splatsLaidSinceLog}), body prints {GameHooks.PrintsSeen} (laid {printsLaidSinceLog})";
 
     private static void ResetAllBloodCounters()
     {
-        mistsSinceLog = mistSpecksSinceLog = gameSmearsSinceLog = otherPrintsSinceLog = 0;
+        mistsSinceLog = mistSpecksSinceLog = gameSmearsSinceLog = otherPrintsSinceLog = splatsLaidSinceLog = printsLaidSinceLog = 0;
+        GameHooks.FxFloorFed = GameHooks.SplatsSeen = GameHooks.PrintsSeen = 0;
         gameSmearMlSinceLog = 0f;
     }
 }

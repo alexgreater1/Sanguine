@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using ImpactLab;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -20,6 +22,7 @@ internal sealed class Tile
     public bool Ready;
     public float LastWet;
     public float MaxDepth;                             // deepest liquid in the tile at the last stats read
+    public readonly int BornFrame = Time.frameCount;   // a GPU read asked for before this saw the slot's old tile
     public TileView View;
     public readonly Tile[] Nb = new Tile[4];          // L(-x) R(+x) D(-z) U(+z); on walls -U +U down up
     public readonly List<PendingDrop> Pending = new(); // deposits that arrived before the bake finished
@@ -44,12 +47,16 @@ internal struct PendingDrop
 {
     public Vector3 P;
     public float Ml, Froth;
+    public float Sigma;                                 // landing radius (m); 0 = from the volume
 }
 
 internal sealed class TileView
 {
     public GameObject Go;
     public MeshRenderer Renderer;
+    public MeshFilter Filter;
+    public int Lod = -1;                               // which grid mesh it draws with (0 = full detail)
+    public Vector4 Rect, Info;                         // its _TileRect / _TileInfo (Info.z = mesh spacing)
 }
 
 /// <summary>
@@ -61,7 +68,16 @@ internal sealed partial class FlowCore
 
     private const float Wall = 1000f, Void = -1000f;
     private const float BakeUp = 0.3f, BakeDown = 1.0f;   // floor scan: from 0.3 m above the landing height to 1 m below it
-    private const int MaxSplats = 64;
+    private const int MaxSplats = 1024;                   // per frame; sorted by tile, so each cell only tests its own tile's (sim shader MAX_SPLATS)
+
+    // Shader property names are looked up once: the string overloads made a new IL2CPP string
+    // (garbage for the game's collector) on every one of the ~60 calls a frame.
+    private static readonly Dictionary<string, int> ids = new();
+    internal static int Id(string name)
+    {
+        if (!ids.TryGetValue(name, out int id)) ids[name] = id = Shader.PropertyToID(name);
+        return id;
+    }
     private static readonly int[] Dx = { -1, 1, 0, 0 };
     private static readonly int[] Dz = { 0, 0, -1, 1 };
 
@@ -82,9 +98,18 @@ internal sealed partial class FlowCore
     private float[] coverage;                           // deepest liquid per 1/16-tile block, read back from the GPU
     private float coverTimer;
     private const int CoverBlocks = 16;
-    private Texture2D nbrTex, splatTex, staging, statsCpu, pushTex, tileTex;
+    private Texture2D nbrTex, splatTex, statsCpu, pushTex, tileTex, splatRangeTex, pushMaskTex;
+    private float[] splatData, rangeData, pushMaskData, stagingData;
+    private int[] tileRun;
     private Mesh grid;
     private int gridQuads;
+    // Tiles further from the camera draw with coarser grids: the pool's outline is worked out per
+    // pixel anyway, only its 3 mm of thickness is shaped by the mesh. One full-detail tile is
+    // 16k vertices, each reading ~20 texels.
+    private readonly Mesh[] lodMesh = new Mesh[4];
+    private readonly float[] lodStep = new float[4];
+    private static readonly float[] LodFrom = { 4.5f, 10f, 20f };   // metres to the tile's nearest part
+    private Camera viewCam;
     private readonly List<Vector4> simRects = new();   // one quad per ready tile, in atlas uv
     private MaterialPropertyBlock mpb;
     private GameObject root;
@@ -96,7 +121,11 @@ internal sealed partial class FlowCore
     private readonly List<Tile> bakeQueue = new();
     private readonly Stack<TileView> viewPool = new();
     private readonly List<int> clearOps = new();
-    private int bedOp = -1;
+    // Scanned tiles waiting to be copied into bedRT this frame, each from its own staging texture,
+    // so a burst of new tiles (a shotgun's spray over fresh floor) all go live in the same frame.
+    private const int MaxBedOps = 8;
+    private readonly List<(Tile T, Texture2D Tex)> bedOps = new();
+    private readonly List<Texture2D> stagingPool = new();
     private readonly List<Vector4> splatA = new();
     private readonly List<Vector4> splatB = new();     // (tile index, froth, segment end px x, y)
     private bool frothActive;                           // any froth spilled yet (runs the froth pass)
@@ -214,6 +243,13 @@ internal sealed partial class FlowCore
                 else printMat = new Material(printShader) { hideFlags = HideFlags.HideAndDontSave };
             }
             catch (Exception e) { Plugin.L.LogWarning($"Sanguine: no footprints (shader did not load): {e.Message}"); }
+            try
+            {
+                var dropShader = NativeLoad.LoadShader(bundle, "CarlFlowDrops", "Hidden/CarlFlow/Drops");
+                if (dropShader == null || !dropShader.isSupported) Plugin.L.LogWarning("Sanguine: droplet shader missing or unsupported (flying drops keep the game's look)");
+                else dropMat = new Material(dropShader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            catch (Exception e) { Plugin.L.LogWarning($"Sanguine: flying drops keep the game's look (shader did not load): {e.Message}"); }
             bundle.Unload(false);
 
             R = Pow2(Math.Clamp(Settings.TileRes.Value, 32, 256));
@@ -252,11 +288,19 @@ internal sealed partial class FlowCore
             tileTex = MakeTex(T, T, TextureFormat.RGBAFloat);
             pushTex = MakeTex(MaxPushers, 3, TextureFormat.RGBAFloat);
             splatTex = MakeTex(MaxSplats, 2, TextureFormat.RGBAFloat);
-            staging = MakeTex(R, R, TextureFormat.RGBAFloat);
+            splatRangeTex = MakeTex(T, T, TextureFormat.RGBAFloat);
+            pushMaskTex = MakeTex(T, T, TextureFormat.RGBAFloat);
+            stagingPool.Add(MakeTex(R, R, TextureFormat.RGBAFloat));   // more are made when several tiles finish at once
             statsCpu = MakeTex(2 * T, T, TextureFormat.RGBAFloat);
 
             gridQuads = Math.Max(8, R);                       // one mesh point per cell, so rims are round
             grid = MakeGridMesh(gridQuads);
+            for (int k = 0; k < lodMesh.Length; k++)
+            {
+                int q = Math.Max(8, gridQuads >> k);
+                lodMesh[k] = k == 0 ? grid : q == Math.Max(8, gridQuads >> (k - 1)) ? lodMesh[k - 1] : MakeGridMesh(q);
+                lodStep[k] = 1f / q;
+            }
             mpb = new MaterialPropertyBlock();
 
             root = new GameObject("CarlFlowTiles");
@@ -326,7 +370,7 @@ internal sealed partial class FlowCore
     private void DrawQuads(RenderTexture target, int pass, Vector4 rect, List<Vector4> quads)
     {
         RenderTexture.active = target;
-        simMat.SetVector("_CFRect", rect);
+        simMat.SetVector(Id("_CFRect"), rect);
         if (!simMat.SetPass(pass)) throw new Exception($"sim shader pass {pass} cannot run on this GPU");
         GL.Begin(GLQuads);
         foreach (var q in quads)
@@ -427,6 +471,7 @@ internal sealed partial class FlowCore
 
         BakeStep();
         Simulate();
+        UpdateDrops(fx);
         ProcessDrains();
         ProcessCeilingDrips();
 
@@ -435,7 +480,7 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, wound openings {cavities.Count} (new {openingsSinceLog}, holding {HoldingCount()}, fullest {MaxFill():0.#} ml), drips kept in wounds {capturedSinceLog}, spill drops {spillDropsSinceLog}, {AllBloodStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, wound openings {cavities.Count} (new {openingsSinceLog}, holding {HoldingCount()}, fullest {MaxFill():0.#} ml), drips kept in wounds {capturedSinceLog}, spill drops {spillDropsSinceLog}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0;
@@ -510,9 +555,11 @@ internal sealed partial class FlowCore
 
     private void RestoreGame()
     {
+        try { DepthTextureFor(false, true); } catch { /* best effort: the cameras as the game set them */ }
         var fx = LabEffects.Live;
         if (fx != null) SetGamePoolsHidden(fx, false);
         if (fx != null) ShowGameMarksAgain(fx);
+        RestoreGameDrops();
         if (slots != null) foreach (var t in slots) if (t?.View != null) t.View.Go.SetActive(false);
         ClearPrints();
     }
@@ -645,8 +692,9 @@ internal sealed partial class FlowCore
         splatA.Clear();
         splatB.Clear();
         frothActive = false;
+        readEpoch++;                                          // GPU reads still on their way are of the old level
         ClearDeposits();
-        bedOp = -1;
+        bedOps.Clear();
         free.Clear();
         for (int i = T * T - 1; i >= 0; i--) free.Push(i);
         ClearTextures();
@@ -729,7 +777,7 @@ internal sealed partial class FlowCore
 
         // A big gush hitting the floor throws short fingers of blood outward from where it
         // lands, so the pool it starts has tendrils instead of being a round blob.
-        float tendrils = Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f);
+        float tendrils = Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f) * (1f - 0.7f * Settings.Jelly);
         if (tendrils > 0f && mainMl > 0.4f && rng.NextDouble() < 0.75 * tendrils)
         {
             int fingers = 2 + rng.Next(3);
@@ -782,23 +830,25 @@ internal sealed partial class FlowCore
         }
     }
 
-    private void Route(Vector3 p, float ml, float froth = 0f)
+    // `sigma`: the landing radius (m) when it is known (the game's own splat size); 0 = from ml
+    private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f)
     {
         var t = FindTile(p) ?? CreateTile(Cell(p.x), Cell(p.z), p.y);
         if (t == null) return;
         t.LastWet = Time.time;
         if (!t.Ready)
         {
-            if (t.Pending.Count < 1024) t.Pending.Add(new PendingDrop { P = p, Ml = ml, Froth = froth });
+            if (t.Pending.Count < 1024) t.Pending.Add(new PendingDrop { P = p, Ml = ml, Froth = froth, Sigma = sigma });
             return;
         }
-        Splat(t, p, ml, froth);
+        Splat(t, p, ml, froth, sigma);
     }
 
-    private void Splat(Tile t, Vector3 p, float ml, float froth = 0f)
+    private void Splat(Tile t, Vector3 p, float ml, float froth = 0f, float sigmaWanted = 0f)
     {
         float vol = ml * 1e-6f * Settings.VolumeScale.Value;
-        float sigma = Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(ml);
+        float sigma = sigmaWanted > 0f ? sigmaWanted : Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(ml);
+        sigma *= Settings.SplatSpreadScale();                          // thick blood lands as compact beads, thin splashes out
         if (t.IsWall) sigma *= WallSplatScale;                         // drops stay compact on a wall
         sigma = Math.Clamp(sigma, cell * 0.45f, 0.1f);                // down to about one cell
         float amp = vol / (2f * MathF.PI * sigma * sigma);
@@ -864,57 +914,180 @@ internal sealed partial class FlowCore
 
     // =====================================================================
     //  Floor scan
+    //  A new floor tile is scanned coarse first: every 8th cell both ways (a 17 x 17 lattice).
+    //  Each 8 x 8 block between four lattice cells is then filled in from its corners when it is
+    //  plain open floor (all four corners floor and level, and one box test finds nothing standing
+    //  on the block), or left empty when nothing at all is there (all four corners drop-off and
+    //  the whole column is clear); anything else (a step, an edge, a wall's foot, a body or a
+    //  weapon lying there) is scanned cell by cell. A bare floor tile takes ~850 physics queries
+    //  instead of ~33,000, so a shotgun's spray over fresh floor goes live within a frame or two
+    //  instead of tile after tile over seconds. The budget counts physics queries and time.
+    //  (0.5.3 and before: every cell, 4 frames per tile, and only one tile could go live per frame.)
     // =====================================================================
+
+    private const int BakeBlock = 8;
+    private const float FlatBlock = 0.006f;     // corners this close in height: one level piece of floor
+    private const double BakeMsPerFrame = 3.0;
+    private readonly System.Diagnostics.Stopwatch bakeWatch = new();
+    private int bakeTilesDone, bakeBlocksFilled, bakeBlocksScanned, bakeQueries, bakeWaitMax;
+    private double bakeMsMax;
+    private bool boxBroken;
+
+    private int LatticeCell(int j) => Math.Min(j * BakeBlock, R - 1);
+    private bool IsLatticeCell(int x) => x % BakeBlock == 0 || x == R - 1;
 
     private void BakeStep()
     {
+        if (bakeQueue.Count == 0) return;
+        if (bakeQueue.Count > bakeWaitMax) bakeWaitMax = bakeQueue.Count;
+        bakeWatch.Restart();
         int budget = Math.Max(R, Settings.BakeRaysPerFrame.Value);
-        while (budget > 0 && bakeQueue.Count > 0 && bedOp < 0)
+        while (budget > 0 && bakeQueue.Count > 0 && bedOps.Count < MaxBedOps
+               && bakeWatch.Elapsed.TotalMilliseconds < BakeMsPerFrame)
         {
-            var t = bakeQueue[0];
-            while (budget > 0 && t.BakeRow < R)
+            // tiles that blood is waiting on go first; ones made ahead (next to a splat) after
+            int pick = 0;
+            for (int i = 0; i < bakeQueue.Count; i++)
+                if (bakeQueue[i].Pending.Count > 0) { pick = i; break; }
+            var t = bakeQueue[pick];
+            if (!BakeTile(t, ref budget)) break;
+            bakeQueue.RemoveAt(pick);
+            if (t.IsWall && !FinishWallScan(t)) continue;       // no wall there to hold blood
+            FinishBake(t);
+            bakeTilesDone++;
+        }
+        double ms = bakeWatch.Elapsed.TotalMilliseconds;
+        if (ms > bakeMsMax) bakeMsMax = ms;
+    }
+
+    // As much of one tile's scan (floor, wall or ceiling) as the budget allows; true once it is
+    // complete. t.BakeRow counts its progress: the lattice cells first, then the blocks.
+    private bool BakeTile(Tile t, ref int budget)
+    {
+        int nb = (R + BakeBlock - 1) / BakeBlock, side = nb + 1, lattice = side * side;
+        while (t.BakeRow < lattice)
+        {
+            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= BakeMsPerFrame) return false;
+            int j = t.BakeRow++;
+            int x = LatticeCell(j % side), z = LatticeCell(j / side);
+            int q = t.IsWall ? ScanWallCell(t, x, z) : ScanCell(t, x, z);
+            budget -= q;
+            bakeQueries += q;
+        }
+        while (t.BakeRow < lattice + nb * nb)
+        {
+            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= BakeMsPerFrame) return false;
+            int b = t.BakeRow++ - lattice;
+            int q = t.IsWall ? BakeWallBlock(t, b % nb, b / nb) : BakeFloorBlock(t, b % nb, b / nb);
+            budget -= q;
+            bakeQueries += q;
+        }
+        return true;
+    }
+
+    // One 8 x 8 block of a floor tile; returns the physics queries it took.
+    private int BakeFloorBlock(Tile t, int bx, int bz)
+    {
+        int x0 = bx * BakeBlock, z0 = bz * BakeBlock;
+        int x1 = Math.Min(x0 + BakeBlock, R) - 1, z1 = Math.Min(z0 + BakeBlock, R) - 1;   // the block's own cells
+        int cx0 = LatticeCell(bx), cx1 = LatticeCell(bx + 1), cz0 = LatticeCell(bz), cz1 = LatticeCell(bz + 1);   // its corners
+        float h00 = t.Off[cz0 * R + cx0], h10 = t.Off[cz0 * R + cx1], h01 = t.Off[cz1 * R + cx0], h11 = t.Off[cz1 * R + cx1];
+        float lo = Math.Min(Math.Min(h00, h10), Math.Min(h01, h11));
+        float hi = Math.Max(Math.Max(h00, h10), Math.Max(h01, h11));
+        float top = t.BaseY + BakeUp + cell * 0.3f;                    // as high as the per-cell wall test looks
+        float cxw = t.X0 + (x0 + x1 + 1) * 0.5f * cell, czw = t.Z0 + (z0 + z1 + 1) * 0.5f * cell;
+        float hx = (x1 + 1 - x0) * 0.5f * cell, hz = (z1 + 1 - z0) * 0.5f * cell;
+        int queries = 0;
+
+        if (lo > Void + 1f && hi < Wall - 1f && hi - lo <= FlatBlock)
+        {
+            // level floor at the corners: is anything standing on the block, from just above it up?
+            float bottom = hi + 0.003f;
+            if (top - bottom < 0.002f) top = bottom + 0.002f;
+            queries++;
+            if (!BoxBlocked(new Vector3(cxw, (bottom + top) * 0.5f, czw), new Vector3(hx, (top - bottom) * 0.5f, hz)))
             {
-                if (t.IsWall) BakeWallRow(t, t.BakeRow++);
-                else BakeRow(t, t.BakeRow++);
-                budget -= R;
+                float sx = cx1 > cx0 ? 1f / (cx1 - cx0) : 0f, sz = cz1 > cz0 ? 1f / (cz1 - cz0) : 0f;
+                for (int z = z0; z <= z1; z++)
+                {
+                    float fz = (z - cz0) * sz, wz = t.Z0 + (z + 0.5f) * cell;
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        float fx = (x - cx0) * sx;
+                        float a = h00 + (h10 - h00) * fx, b = h01 + (h11 - h01) * fx;
+                        float drawn = a + (b - a) * fz;
+                        t.Off[z * R + x] = drawn;
+                        t.Bed[z * R + x] = drawn + Relief(t.X0 + (x + 0.5f) * cell, wz);   // as ScanCell
+                    }
+                }
+                bakeBlocksFilled++;
+                return queries;
             }
-            if (t.BakeRow >= R)
+        }
+        else if (hi < Void + 1f)
+        {
+            // a drop-off at every corner: if nothing at all is in the column, every cell is one
+            float bottom = t.BaseY - BakeDown;
+            queries++;
+            if (!BoxBlocked(new Vector3(cxw, (bottom + top) * 0.5f, czw), new Vector3(hx, (top - bottom) * 0.5f, hz)))
             {
-                bakeQueue.RemoveAt(0);
-                if (t.IsWall && !FinishWallScan(t)) continue;   // no wall there to hold blood
-                FinishBake(t);                                 // one upload per frame (shared staging texture)
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1; x++) { t.Bed[z * R + x] = Void; t.Off[z * R + x] = Void; }
+                bakeBlocksFilled++;
+                return queries;
             }
+        }
+
+        // a step, an edge, a wall's foot, something lying there: every cell (the corners are done)
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+                if (!IsLatticeCell(x) || !IsLatticeCell(z)) queries += ScanCell(t, x, z);
+        bakeBlocksScanned++;
+        return queries;
+    }
+
+    private bool BoxBlocked(Vector3 center, Vector3 half) => BoxBlocked(center, half, NoRotation());
+
+    private bool BoxBlocked(Vector3 center, Vector3 half, Quaternion rot)
+    {
+        if (boxBroken) return true;
+        try { return Physics.CheckBox(center, half, rot, bakeMask, QueryTriggerInteraction.Ignore); }
+        catch (Exception e)
+        {
+            boxBroken = true;                                          // scan every cell, as before
+            Plugin.L.LogWarning($"Sanguine: box test unavailable, floors are scanned cell by cell: {e.Message}");
+            return true;
         }
     }
 
-    private void BakeRow(Tile t, int z)
+    // One floor cell; returns the physics queries it took.
+    private int ScanCell(Tile t, int x, int z)
     {
-        float r = cell * 0.3f;
-        for (int x = 0; x < R; x++)
+        var o = new Vector3(t.X0 + (x + 0.5f) * cell, t.BaseY + BakeUp, t.Z0 + (z + 0.5f) * cell);
+        float v = Void, drawn = Void;
+        int queries = 1;
+        if (Physics.CheckSphere(o, cell * 0.3f, bakeMask, QueryTriggerInteraction.Ignore)) v = drawn = Wall;
+        else
         {
-            var o = new Vector3(t.X0 + (x + 0.5f) * cell, t.BaseY + BakeUp, t.Z0 + (z + 0.5f) * cell);
-            float v = Void, drawn = Void;
-            if (Physics.CheckSphere(o, r, bakeMask, QueryTriggerInteraction.Ignore)) v = drawn = Wall;
-            else
+            // Look down for the floor, passing through loose objects (weapons, bodies, props):
+            // they move, and a floor scanned on top of them would leave blood hanging in the air.
+            float bottom = t.BaseY - BakeDown;
+            for (int k = 0; k < 6 && o.y > bottom; k++)
             {
-                // Look down for the floor, passing through loose objects (weapons, bodies, props):
-                // they move, and a floor scanned on top of them would leave blood hanging in the air.
-                float bottom = t.BaseY - BakeDown;
-                for (int k = 0; k < 6 && o.y > bottom; k++)
+                queries++;
+                if (!Physics.Raycast(o, Vector3.down, out RaycastHit hit, o.y - bottom, bakeMask, QueryTriggerInteraction.Ignore)) break;
+                if (!IsLoose(hit))
                 {
-                    if (!Physics.Raycast(o, Vector3.down, out RaycastHit hit, o.y - bottom, bakeMask, QueryTriggerInteraction.Ignore)) break;
-                    if (!IsLoose(hit))
-                    {
-                        drawn = hit.point.y;                  // where the floor really is: pools are drawn on it
-                        v = drawn + Relief(o.x, o.z);         // the sim also feels the tiny unevenness
-                        break;
-                    }
-                    o.y = hit.point.y - 0.002f;
+                    drawn = hit.point.y;                      // where the floor really is: pools are drawn on it
+                    v = drawn + Relief(o.x, o.z);             // the sim also feels the tiny unevenness
+                    break;
                 }
+                o.y = hit.point.y - 0.002f;
             }
-            t.Bed[z * R + x] = v;
-            t.Off[z * R + x] = drawn;
         }
+        t.Bed[z * R + x] = v;
+        t.Off[z * R + x] = drawn;
+        return queries;
     }
 
     // Tiny unevenness added to scanned floors (like Hemoflow's "relief"), so blood gathers in
@@ -972,15 +1145,22 @@ internal sealed partial class FlowCore
     private void FinishBake(Tile t)
     {
         // r = surface height (or blocked / drop-off), g = walls: how far the surface stands out from the plane
-        var cols = new Color[R * R];
-        for (int i = 0; i < cols.Length; i++) cols[i] = new Color(t.Bed[i], t.Off != null ? t.Off[i] : 0f, 0, 0);
-        staging.SetPixels(cols);
-        staging.Apply(false);
-        bedOp = t.Index;
+        stagingData ??= new float[R * R * 4];
+        for (int i = 0; i < R * R; i++)
+        {
+            stagingData[i * 4] = t.Bed[i];
+            stagingData[i * 4 + 1] = t.Off != null ? t.Off[i] : 0f;
+        }
+        // each tile finishing this frame gets its own staging texture (copied into bedRT by RunPasses)
+        Texture2D tex;
+        if (bedOps.Count < stagingPool.Count) tex = stagingPool[bedOps.Count];
+        else { tex = MakeTex(R, R, TextureFormat.RGBAFloat); stagingPool.Add(tex); }
+        UploadRaw(tex, stagingData);
+        bedOps.Add((t, tex));
         t.Ready = true;
         ShowTile(t);
         simMeshDirty = nbrDirty = true;
-        foreach (var d in t.Pending) Splat(t, d.P, d.Ml, d.Froth);
+        foreach (var d in t.Pending) Splat(t, d.P, d.Ml, d.Froth, d.Sigma);
         t.Pending.Clear();
     }
 
@@ -995,7 +1175,6 @@ internal sealed partial class FlowCore
             // Generic AddComponent<T> is broken by the game's protection (il2cpp cannot build
             // the generic method); the Type overload works. Wrap the pointer, no cast needed.
             var mf = new MeshFilter(go.AddComponent(Il2CppType.Of<MeshFilter>()).Pointer);
-            mf.sharedMesh = grid;
             var mr = new MeshRenderer(go.AddComponent(Il2CppType.Of<MeshRenderer>()).Pointer);
             mr.sharedMaterial = surfMat;
             mr.shadowCastingMode = ShadowCastingMode.Off;
@@ -1004,18 +1183,73 @@ internal sealed partial class FlowCore
             // global ambient and reflections for every tile
             mr.lightProbeUsage = LightProbeUsage.Off;
             mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
-            view = new TileView { Go = go, Renderer = mr };
+            view = new TileView { Go = go, Renderer = mr, Filter = mf };
         }
         // a wall tile stands in its wall's plane: local x along the wall, y out of it, z up it
         view.Go.transform.position = t.IsWall ? t.Origin : new Vector3(t.X0, t.BaseY, t.Z0);
         view.Go.transform.rotation = t.IsWall ? BasisRotation(t.U, t.N, t.V) : NoRotation();
         int tx = t.Index % T, tz = t.Index / T;
-        mpb.Clear();
-        mpb.SetVector("_TileRect", new Vector4(tx * R * invA, tz * R * invA, R * invA, R * invA));
-        mpb.SetVector("_TileInfo", new Vector4(t.IsWall ? 1f : 0f, t.IsCeiling ? 1f : 0f, 0, 0));
-        view.Renderer.SetPropertyBlock(mpb);
+        view.Rect = new Vector4(tx * R * invA, tz * R * invA, R * invA, R * invA);
+        view.Info = new Vector4(t.IsWall ? 1f : 0f, t.IsCeiling ? 1f : 0f, 0, 0);
+        view.Lod = -1;
+        SetLod(view, LodFor(t, view, CameraPos()));
         view.Go.SetActive(true);
         t.View = view;
+    }
+
+    // ---- mesh detail by distance ----
+
+    private bool CameraPos(out Vector3 c)
+    {
+        c = default;
+        if (viewCam == null) return false;
+        try { c = viewCam.transform.position; return true; }
+        catch { viewCam = null; return false; }
+    }
+
+    private Vector3? CameraPos()
+    {
+        if (!CameraPos(out Vector3 c)) return null;
+        return c;
+    }
+
+    private int LodFor(Tile t, TileView v, Vector3? cam)
+    {
+        if (cam is not Vector3 c) return 0;
+        float h = S * 0.5f;
+        Vector3 mid = t.IsWall
+            ? new Vector3(t.Origin.x + (t.U.x + t.V.x) * h, t.Origin.y + (t.U.y + t.V.y) * h, t.Origin.z + (t.U.z + t.V.z) * h)
+            : new Vector3(t.X0 + h, t.BaseY, t.Z0 + h);
+        float dx = mid.x - c.x, dy = mid.y - c.y, dz = mid.z - c.z;
+        float d = Math.Max(0f, MathF.Sqrt(dx * dx + dy * dy + dz * dz) - h * 1.41f);   // to its nearest corner, about
+        int lod = 0;
+        for (int k = 0; k < LodFrom.Length; k++)
+        {
+            // a little hysteresis, so a tile right at the distance doesn't flip back and forth
+            if (d > LodFrom[k] * (v.Lod > k ? 0.9f : 1.1f)) lod = k + 1;
+            else break;
+        }
+        return lod;
+    }
+
+    private void SetLod(TileView v, int lod)
+    {
+        if (lod == v.Lod) return;
+        v.Lod = lod;
+        v.Filter.sharedMesh = lodMesh[lod];
+        v.Info.z = lodStep[lod];
+        mpb.Clear();
+        mpb.SetVector(Id("_TileRect"), v.Rect);
+        mpb.SetVector(Id("_TileInfo"), v.Info);
+        v.Renderer.SetPropertyBlock(mpb);
+    }
+
+    private void UpdateLods()
+    {
+        var cam = CameraPos();
+        if (cam == null) return;
+        foreach (var t in slots)
+            if (t?.View != null) SetLod(t.View, LodFor(t, t.View, cam));
     }
 
     // =====================================================================
@@ -1031,75 +1265,136 @@ internal sealed partial class FlowCore
 
         if (nbrDirty) UploadNeighbours();
         if (simMeshDirty) RebuildSimMesh();
+        if (Time.unscaledTime - camScanAt > 1f) ScanCameras();
+        PollReadbacks();
 
         var prevTarget = RenderTexture.active;
         try { RunPasses(step); }
         finally { RenderTexture.active = prevTarget; }
+        UpdateLods();
 
-        Shader.SetGlobalTexture("_CFStateTex", sCur);
-        Shader.SetGlobalTexture("_CFBedTex", bedRT);
-        Shader.SetGlobalTexture("_CFShowTex", showRT);
-        float thick = Math.Max(0f, Settings.PoolThickness.Value) * Math.Max(0f, Settings.DepthExaggeration.Value);
-        Shader.SetGlobalVector("_CFDepth", new Vector4(thick, Math.Max(1e-5f, Settings.PoolRoundness.Value), 0, 0));
-        Shader.SetGlobalFloat("_CFCell", cell);
-        Shader.SetGlobalVector("_CFLook", new Vector4(600f, 0.0002f, 0.0004f, Math.Max(0f, Settings.DepthExaggeration.Value)));
+        Shader.SetGlobalTexture(Id("_CFStateTex"), sCur);
+        Shader.SetGlobalTexture(Id("_CFBedTex"), bedRT);
+        Shader.SetGlobalTexture(Id("_CFShowTex"), showRT);
+        // drawn thickness follows Thickness (jelly stands tall) and Pool height
+        float jelly = Settings.Jelly;
+        float thick = Math.Max(0f, Settings.PoolThickness.Value) * Math.Max(0f, Settings.DepthExaggeration.Value) * Settings.LookThickScale();
+        Shader.SetGlobalVector(Id("_CFDepth"), new Vector4(thick, Math.Max(1e-5f, Settings.PoolRoundness.Value * (1f - 0.3f * jelly)), 0, 0));
+        Shader.SetGlobalFloat(Id("_CFCell"), cell);
+        Shader.SetGlobalVector(Id("_CFLook"), new Vector4(600f, 0.0002f, 0.0004f, Math.Max(0f, Settings.DepthExaggeration.Value)));
         // w = opacity (CARL Blood Colors' "stain and droplet opacity" slider; 1 = solid)
-        Shader.SetGlobalVector("_CFTint", new Vector4(Math.Clamp(Settings.Brightness.Value, 0f, 4f),
+        Shader.SetGlobalVector(Id("_CFTint"), new Vector4(Math.Clamp(Settings.Brightness.Value, 0f, 4f),
             Math.Clamp(Settings.Shine.Value, 0f, 1f), Math.Clamp(Settings.Variation.Value, 0f, 2f), ColorModLink.Opacity()));
         var bloodColor = Settings.BloodColorForShader();
         if (ColorModLink.TryGetColor(bloodColor, out var picked)) bloodColor = picked;   // CARL Blood Colors
-        Shader.SetGlobalVector("_CFColor", bloodColor);
+        Shader.SetGlobalVector(Id("_CFColor"), bloodColor);
         float refl = Math.Clamp(Settings.Reflections.Value, 0f, 1f);
-        Shader.SetGlobalVector("_CFReflect", new Vector4(refl, refl > 0f && EnsureDepthTexture() ? 1f : 0f, 0, 0));
-        Shader.SetGlobalVector("_CFRipple", new Vector4(Math.Clamp(Settings.Ripples.Value, 0f, 3f),
-            Math.Clamp(Settings.EdgeDetail.Value, 0f, 2f), 0, 0));
-        Shader.SetGlobalFloat("_CFGridStep", 1f / gridQuads);
+        Shader.SetGlobalVector(Id("_CFReflect"), new Vector4(refl, DepthTextureFor(refl > 0f && WetPoolInView()) ? 1f : 0f, 0, 0));
+        // jelly barely ripples and keeps smooth, rounded outlines
+        Shader.SetGlobalVector(Id("_CFRipple"), new Vector4(Math.Clamp(Settings.Ripples.Value, 0f, 3f) * (1f - 0.8f * jelly),
+            Math.Clamp(Settings.EdgeDetail.Value, 0f, 2f) * (1f - 0.6f * jelly), 0, 0));
+        Shader.SetGlobalFloat(Id("_CFGridStep"), 1f / gridQuads);
+    }
+
+    // The cameras that draw the world (checked once a second, since the game may swap cameras),
+    // and the one the player looks through (for how detailed each tile's mesh needs to be).
+    private readonly List<Camera> cams = new();
+    private float camScanAt = -99f;
+
+    private void ScanCameras()
+    {
+        camScanAt = Time.unscaledTime;
+        cams.Clear();
+        viewCam = null;
+        try
+        {
+            // (Camera.allCameras is stripped from this game: list them like bodies)
+            var all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<Camera>());
+            if (all != null)
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var o = all[i];
+                    if (o == null) continue;
+                    var c = new Camera(o.Pointer);                 // no casts (see NativeLoad)
+                    if (c.gameObject != null && c.gameObject.activeInHierarchy && c.enabled && c.targetTexture == null) cams.Add(c);
+                }
+        }
+        catch { /* fall back to the main camera */ }
+        try
+        {
+            var m = Camera.main;
+            if (cams.Count == 0 && m != null) cams.Add(m);
+            if (m != null && m.enabled) viewCam = m;
+        }
+        catch { /* no main camera */ }
+        if (viewCam == null)
+            foreach (var c in cams)
+                if (viewCam == null || c.depth > viewCam.depth) viewCam = c;   // drawn last: the view
     }
 
     // Mirror reflections in pools are found on screen, which needs the camera's depth texture.
-    // Many games have it on already; if not, it is turned on for the cameras that draw the
-    // world (checked once a second, since the game may swap cameras).
-    private float depthCheckAt = -99f;
-    private bool depthOk, depthBroken, depthLogged;
+    // This game's camera has none, and turning it on makes Unity draw the whole level a second
+    // time each frame (a depth pre-pass), so it is only on while wet blood is in view and taken
+    // off again a few seconds after (cameras that had one already are left alone).
+    private float depthCheckAt = -99f, wetSeenAt = -99f;
+    private bool depthOk, depthBroken, depthLogged, depthWanted;
+    private readonly HashSet<IntPtr> depthAddedTo = new();
 
-    private bool EnsureDepthTexture()
+    private bool WetPoolInView()
+    {
+        float now = Time.time;
+        if (Time.unscaledTime - wetSeenAt < 3f) return true;          // keep it a while: no flicker
+        foreach (var t in slots)
+        {
+            if (t?.View == null || !t.Ready) continue;
+            if (t.MaxDepth < 2e-5f && now - t.LastWet > 1f) continue;   // dry: nothing mirrors in it
+            bool seen;
+            try { seen = t.View.Renderer.isVisible; }
+            catch { seen = true; }
+            if (!seen) continue;
+            wetSeenAt = Time.unscaledTime;
+            return true;
+        }
+        return false;
+    }
+
+    private bool DepthTextureFor(bool want, bool force = false)
     {
         if (depthBroken) return false;
         float now = Time.unscaledTime;
-        if (now - depthCheckAt < 1f) return depthOk;
+        if (!force && want == depthWanted && now - depthCheckAt < 1f) return depthOk;
         depthCheckAt = now;
+        depthWanted = want;
         try
         {
+            if (force || now - camScanAt > 1f) ScanCameras();
             bool any = false;
-            var cams = new List<Camera>();
-            try
-            {
-                // (Camera.allCameras is stripped from this game: list them like bodies)
-                var all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<Camera>());
-                if (all != null)
-                    for (int i = 0; i < all.Length; i++)
-                    {
-                        var o = all[i];
-                        if (o == null) continue;
-                        var c = new Camera(o.Pointer);                 // no casts (see NativeLoad)
-                        if (c.gameObject != null && c.gameObject.activeInHierarchy) cams.Add(c);
-                    }
-            }
-            catch { /* fall back to the main camera */ }
-            if (cams.Count == 0) { var m = Camera.main; if (m != null) cams.Add(m); }
             foreach (var cam in cams)
+            {
+                if (cam == null || !cam.enabled || cam.targetTexture != null) continue;
+                var mode = cam.depthTextureMode;
+                bool has = (mode & DepthTextureMode.Depth) != 0, ours = depthAddedTo.Contains(cam.Pointer);
+                if (want && !has)
                 {
-                    if (cam == null || !cam.enabled || cam.targetTexture != null) continue;
-                    var mode = cam.depthTextureMode;
-                    if ((mode & DepthTextureMode.Depth) == 0)
-                    {
-                        cam.depthTextureMode = mode | DepthTextureMode.Depth;
-                        if (!depthLogged) Plugin.L.LogInfo($"Sanguine: turned on the depth texture of camera '{cam.name}' for reflections in pools");
-                    }
-                    else if (!depthLogged) Plugin.L.LogInfo($"Sanguine: camera '{cam.name}' already has a depth texture; reflections in pools use it");
+                    cam.depthTextureMode = mode | DepthTextureMode.Depth;
+                    depthAddedTo.Add(cam.Pointer);
+                    if (!depthLogged) Plugin.L.LogInfo($"Sanguine: turned on the depth texture of camera '{cam.name}' for reflections in pools (only while wet blood is in view)");
+                    depthLogged = true;
                     any = true;
                 }
-            if (any) depthLogged = true;
+                else if (!want && has && ours)
+                {
+                    cam.depthTextureMode = mode & ~DepthTextureMode.Depth;
+                    depthAddedTo.Remove(cam.Pointer);
+                }
+                else if (has)
+                {
+                    if (!depthLogged && !ours) Plugin.L.LogInfo($"Sanguine: camera '{cam.name}' already has a depth texture; reflections in pools use it");
+                    depthLogged = true;
+                    any = true;
+                }
+            }
+            if (force && !want) depthAddedTo.Clear();
             depthOk = any;
         }
         catch (Exception e)
@@ -1118,78 +1413,85 @@ internal sealed partial class FlowCore
         // Thickness: how viscous blood is. Flow is that many times slower, and thin films need
         // more depth before they move freely, so pools stay rounder and runs creep.
         // (0.25 runs like water, 25 barely moves, like jelly: the menu's fun range)
-        float thick = Math.Clamp(Settings.Thickness.Value, 0.25f, 25f);
+        // Above real blood it also holds together (Settings.Jelly): edges hold deeper, it takes a
+        // steeper surface to move at all and walls hold on to more; below, it runs out flat.
+        float thick = Settings.ThickNow;
         var atlas = new Vector4(A, invA, R, T);
-        Shader.SetGlobalVector("_CFAtlas", atlas);
-        Shader.SetGlobalVector("_CFSim", new Vector4(step, Math.Clamp(Settings.Gravity.Value, 0f, 100f) / thick, cell, MathF.Exp(-damp * step)));
+        Shader.SetGlobalVector(Id("_CFAtlas"), atlas);
+        Shader.SetGlobalVector(Id("_CFSim"), new Vector4(step, Math.Clamp(Settings.Gravity.Value, 0f, 100f) / thick, cell, MathF.Exp(-damp * step)));
         // clotting, drying and darkening all follow DryingSpeed (0 = blood stays fresh forever)
         float clot = Settings.ClotTime();
-        Shader.SetGlobalVector("_CFFluid", new Vector4(Settings.YieldDepth.Value, Math.Max(1e-5f, Settings.FrontDepth.Value * MathF.Sqrt(thick)),
-            Math.Max(0.1f, Settings.MobilityPower.Value), clot));
+        Shader.SetGlobalVector(Id("_CFFluid"), new Vector4(Settings.YieldDepth.Value * Settings.YieldScale(),
+            Math.Max(1e-5f, Settings.FrontDepth.Value * MathF.Sqrt(thick)), Math.Max(0.1f, Settings.MobilityPower.Value), clot));
         // a pool's edge only creeps onto dry floor this deep (a third of that on floor wetted before);
-        // on walls, blood only runs on (down, or off an edge) once it has gathered WallStick deep
-        Shader.SetGlobalVector("_CFHold", new Vector4(Math.Max(0f, Settings.SpreadDepth.Value), 0.35f,
-            Math.Max(0f, Settings.WallStick.Value), Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f)));
-        Shader.SetGlobalVector("_CFDry", new Vector4(Settings.EvaporationNow(), Settings.DryRateNow(),
+        // on walls, blood only runs on (down, or off an edge) once it has gathered WallStick deep;
+        // jelly does not reach out in tendrils
+        Shader.SetGlobalVector(Id("_CFHold"), new Vector4(Math.Max(0f, Settings.SpreadDepth.Value) * Settings.HoldScale(), 0.35f,
+            Math.Max(0f, Settings.WallStick.Value) * Settings.StickScale(),
+            Math.Clamp(Settings.PoolTendrils.Value, 0f, 1f) * (1f - 0.7f * Settings.Jelly)));
+        Shader.SetGlobalVector(Id("_CFDry"), new Vector4(Settings.EvaporationNow(), Settings.DryRateNow(),
             Settings.StainPerWetting.Value, Settings.OxidiseTime()));
-        Shader.SetGlobalVector("_CFStatsSize", new Vector4(2 * T, T, 0, 0));
+        Shader.SetGlobalVector(Id("_CFStatsSize"), new Vector4(2 * T, T, 0, 0));
         // clot skin starts forming an eighth of the way to a full clot (~30 s at the default 240)
         // and covers fully about 40 s later
         float skinK = Math.Clamp(Settings.ClotSkin.Value, 0f, 2f);
         skinOn = skinK > 0f;
-        Shader.SetGlobalVector("_CFSkinP", new Vector4(clot * 0.12f, clot * 0.17f, skinK, 0));
+        Shader.SetGlobalVector(Id("_CFSkinP"), new Vector4(clot * 0.12f, clot * 0.17f, skinK, 0));
 
         // new tiles: wipe their region, then copy in the scanned floor
         foreach (int idx in clearOps)
             foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
                 DrawPass(rt, 3, idx);
         clearOps.Clear();
-        if (bedOp >= 0)
+        foreach (var (bt, tex) in bedOps)
         {
-            Shader.SetGlobalTexture("_CFSrc", staging);
-            DrawPass(bedRT, 2, bedOp);
-            bedOp = -1;
+            if (slots[bt.Index] != bt) continue;                       // released again since its scan
+            Shader.SetGlobalTexture(Id("_CFSrc"), tex);
+            DrawPass(bedRT, 2, bt.Index);
         }
+        bedOps.Clear();
 
-        Shader.SetGlobalTexture("_CFBed", bedRT);
-        Shader.SetGlobalTexture("_CFNbr", nbrTex);
-        Shader.SetGlobalTexture("_CFSplats", splatTex);
-        Shader.SetGlobalTexture("_CFTiles", tileTex);
-        Shader.SetGlobalTexture("_CFPush", pushTex);
-        Shader.SetGlobalFloat("_CFPushCount", UploadPushers());
+        Shader.SetGlobalTexture(Id("_CFBed"), bedRT);
+        Shader.SetGlobalTexture(Id("_CFNbr"), nbrTex);
+        Shader.SetGlobalTexture(Id("_CFSplats"), splatTex);
+        Shader.SetGlobalTexture(Id("_CFSplatRange"), splatRangeTex);
+        Shader.SetGlobalTexture(Id("_CFTiles"), tileTex);
+        Shader.SetGlobalTexture(Id("_CFPush"), pushTex);
+        Shader.SetGlobalTexture(Id("_CFPushMask"), pushMaskTex);
+        Shader.SetGlobalFloat(Id("_CFPushCount"), UploadPushers());
 
         int steps = 0, maxSteps = Math.Clamp(Settings.MaxStepsPerFrame.Value, 1, 32);
         bool anyTiles = simRects.Count > 0;
         bool ripples = Settings.Ripples.Value > 0f;
         // ripples travel ~0.3 m/s and fade within about half a second
-        Shader.SetGlobalVector("_CFWaveP", new Vector4(0.3f, 0.35f, MathF.Exp(-step / 0.35f), 0));
+        Shader.SetGlobalVector(Id("_CFWaveP"), new Vector4(0.3f, 0.35f, MathF.Exp(-step / 0.35f), 0));
         // froth bubbles pop over a couple of minutes
-        Shader.SetGlobalVector("_CFFrothP", new Vector4(MathF.Exp(-step / 120f), 0, 0, 0));
+        Shader.SetGlobalVector(Id("_CFFrothP"), new Vector4(MathF.Exp(-step / 120f), 0, 0, 0));
         int splatCount = 0;
         if (anyTiles && acc >= step) splatCount = UploadSplats();
 
         while (anyTiles && acc >= step && steps < maxSteps)
         {
-            Shader.SetGlobalFloat("_CFSplatCount", steps == 0 ? splatCount : 0);
+            Shader.SetGlobalFloat(Id("_CFSplatCount"), steps == 0 ? splatCount : 0);
 
-            Shader.SetGlobalTexture("_CFState", sCur);
-            Shader.SetGlobalTexture("_CFFlux", fCur);
+            Shader.SetGlobalTexture(Id("_CFState"), sCur);
+            Shader.SetGlobalTexture(Id("_CFFlux"), fCur);
             DrawQuads(fNext, 0, FullRect, simRects);
 
-            Shader.SetGlobalTexture("_CFFlux", fNext);
+            Shader.SetGlobalTexture(Id("_CFFlux"), fNext);
             DrawQuads(sNext, 1, FullRect, simRects);
 
             // what this step sent over edges (carried on by the plugin: down faces, drips)
-            Shader.SetGlobalTexture("_CFDrain", drCur);
+            Shader.SetGlobalTexture(Id("_CFDrain"), drCur);
             DrawQuads(drNext, PassDrain, FullRect, simRects);
             (drCur, drNext) = (drNext, drCur);
 
             // visual ripples, excited by how the depth just changed
-            Shader.SetGlobalTexture("_CFStateOld", sCur);
-            Shader.SetGlobalTexture("_CFState", sNext);
+            Shader.SetGlobalTexture(Id("_CFStateOld"), sCur);
+            Shader.SetGlobalTexture(Id("_CFState"), sNext);
             if (ripples)
             {
-                Shader.SetGlobalTexture("_CFWave", wCur);
+                Shader.SetGlobalTexture(Id("_CFWave"), wCur);
                 DrawQuads(wNext, 6, FullRect, simRects);
                 (wCur, wNext) = (wNext, wCur);
             }
@@ -1197,8 +1499,8 @@ internal sealed partial class FlowCore
             // lung froth, carried along by this step's flow (only once any froth has been spilled)
             if (frothActive)
             {
-                Shader.SetGlobalTexture("_CFFlux", fNext);
-                Shader.SetGlobalTexture("_CFFroth", frCur);
+                Shader.SetGlobalTexture(Id("_CFFlux"), fNext);
+                Shader.SetGlobalTexture(Id("_CFFroth"), frCur);
                 DrawQuads(frNext, PassFroth, FullRect, simRects);
                 (frCur, frNext) = (frNext, frCur);
             }
@@ -1206,7 +1508,7 @@ internal sealed partial class FlowCore
             // clot skin: forms on settled, ageing pools; torn where blood moves or something passes
             if (skinOn)
             {
-                Shader.SetGlobalTexture("_CFSkin", skCur);
+                Shader.SetGlobalTexture(Id("_CFSkin"), skCur);
                 DrawQuads(skNext, PassSkin, FullRect, simRects);
                 (skCur, skNext) = (skNext, skCur);
             }
@@ -1216,7 +1518,7 @@ internal sealed partial class FlowCore
             acc -= step;
             steps++;
         }
-        Shader.SetGlobalFloat("_CFSplatCount", 0);
+        Shader.SetGlobalFloat(Id("_CFSplatCount"), 0);
         if (steps >= maxSteps) acc = 0;                       // running behind: drop the backlog
         if (steps > 0 && splatCount > 0)
         {
@@ -1228,32 +1530,33 @@ internal sealed partial class FlowCore
         // smoothed depth and residue for drawing (pool outlines and the rounded rim)
         if (anyTiles)
         {
-            Shader.SetGlobalTexture("_CFState", sCur);
+            Shader.SetGlobalTexture(Id("_CFState"), sCur);
             DrawQuads(showRT, 5, FullRect, simRects);
         }
-        Shader.SetGlobalTexture("_CFShowTex", showRT);
-        Shader.SetGlobalTexture("_CFWaveTex", wCur);
-        Shader.SetGlobalTexture("_CFFrothTex", frCur);
-        Shader.SetGlobalTexture("_CFSkinTex", skCur);
-        Shader.SetGlobalVector("_CFFrothLook", new Vector4(frothActive ? Math.Clamp(Settings.LungFroth.Value, 0f, 2f) : 0f, 0, 0, 0));
+        Shader.SetGlobalTexture(Id("_CFShowTex"), showRT);
+        Shader.SetGlobalTexture(Id("_CFWaveTex"), wCur);
+        Shader.SetGlobalTexture(Id("_CFFrothTex"), frCur);
+        Shader.SetGlobalTexture(Id("_CFSkinTex"), skCur);
+        Shader.SetGlobalVector(Id("_CFFrothLook"), new Vector4(frothActive ? Math.Clamp(Settings.LungFroth.Value, 0f, 2f) : 0f, 0, 0, 0));
 
-        // coarse wetness map for the CPU (splashes only in pools; smears pick up blood)
-        if (anyTiles && (coverTimer += Time.unscaledDeltaTime) > 0.25f)
+        // coarse wetness map for the CPU (splashes only in pools; smears pick up blood); not
+        // drawn again while the last one is still on its way back
+        if (anyTiles && !coverPending && (coverTimer += Time.unscaledDeltaTime) > 0.25f)
         {
             coverTimer = 0;
-            Shader.SetGlobalTexture("_CFState", sCur);
-            Shader.SetGlobalTexture("_CFDrain", drCur);
-            Shader.SetGlobalVector("_CFCoverSize", new Vector4(T * CoverBlocks, CoverBlocks, 0, 0));
+            Shader.SetGlobalTexture(Id("_CFState"), sCur);
+            Shader.SetGlobalTexture(Id("_CFDrain"), drCur);
+            Shader.SetGlobalVector(Id("_CFCoverSize"), new Vector4(T * CoverBlocks, CoverBlocks, 0, 0));
             DrawQuads(coverRT, PassCover, FullRect, UnitRect);
-            ReadCoverage();                                    // reads from coverRT, which is still active
+            RequestCoverage();
         }
 
-        if (anyTiles && (statsTimer += Time.unscaledDeltaTime) > 0.5f)
+        if (anyTiles && !statsPending && (statsTimer += Time.unscaledDeltaTime) > 0.5f)
         {
             statsTimer = 0;
-            Shader.SetGlobalTexture("_CFState", sCur);
+            Shader.SetGlobalTexture(Id("_CFState"), sCur);
             DrawPass(statsRT, 4, -1);
-            ReadStats();                                       // reads from statsRT, which is still active
+            RequestStats();
         }
     }
 
@@ -1635,6 +1938,7 @@ internal sealed partial class FlowCore
     private int UploadPushers()
     {
         int n = Math.Min(MaxPushers, pushers.Count);
+        if (n == 0) return 0;
         for (int i = 0; i < n; i++)
         {
             var p = pushers[i];
@@ -1642,23 +1946,104 @@ internal sealed partial class FlowCore
             pushTex.SetPixel(i, 1, new Color(p.Vx, p.Vz, p.FloorY, p.Press));
             pushTex.SetPixel(i, 2, new Color(p.PX, p.PZ, 0, 0));
         }
-        if (n > 0) pushTex.Apply(false);
+        pushTex.Apply(false);
+
+        // Which pushers come near which floor tile this frame (bits 0-15 in r, 16-31 in g): the
+        // sim's cells only test those. The box covers the path since last frame and a little
+        // more than the widest reach the shader gives a pusher (1.2x its radius, in SKIN).
+        pushMaskData ??= new float[T * T * 4];
+        Array.Clear(pushMaskData, 0, pushMaskData.Length);
+        for (int i = 0; i < n; i++)
+        {
+            var p = pushers[i];
+            float r = p.Radius * 1.25f + cell;
+            float x0 = Math.Min(p.X, p.PX) - r, x1 = Math.Max(p.X, p.PX) + r;
+            float z0 = Math.Min(p.Z, p.PZ) - r, z1 = Math.Max(p.Z, p.PZ) + r;
+            float bit = 1 << (i & 15);
+            foreach (var t in slots)
+            {
+                if (t == null || !t.Ready || t.IsWall) continue;
+                if (x1 < t.X0 || x0 > t.X0 + S || z1 < t.Z0 || z0 > t.Z0 + S) continue;
+                pushMaskData[t.Index * 4 + (i < 16 ? 0 : 1)] += bit;
+            }
+        }
+        UploadRaw(pushMaskTex, pushMaskData);
         return n;
     }
 
+    // This frame's splats, grouped by tile, with each tile's (first, count) in splatRangeTex: a
+    // cell of the sim only goes through its own tile's splats (it went through all 64 before).
     private int UploadSplats()
     {
         int n = Math.Min(MaxSplats, splatA.Count);
         if (n == 0) return 0;
+        int tiles = T * T;
+        splatData ??= new float[MaxSplats * 2 * 4];
+        rangeData ??= new float[tiles * 4];
+        tileRun ??= new int[tiles];
+        Array.Clear(tileRun, 0, tiles);
+        Array.Clear(rangeData, 0, rangeData.Length);
         for (int i = 0; i < n; i++)
         {
-            var a = splatA[i];
-            splatTex.SetPixel(i, 0, new Color(a.x, a.y, a.z, a.w));
-            var bb = splatB[i];
-            splatTex.SetPixel(i, 1, new Color(bb.x, bb.y, bb.z, bb.w));
+            int ti = (int)splatB[i].x;
+            if ((uint)ti < (uint)tiles) tileRun[ti]++;
         }
-        splatTex.Apply(false);
+        int at = 0;
+        for (int ti = 0; ti < tiles; ti++)
+        {
+            int c = tileRun[ti];
+            if (c == 0) continue;
+            rangeData[ti * 4] = at;
+            rangeData[ti * 4 + 1] = c;
+            tileRun[ti] = at;                                   // from here: the next free place in its run
+            at += c;
+        }
+        Array.Clear(splatData, 0, splatData.Length);
+        for (int i = 0; i < n; i++)
+        {
+            var b = splatB[i];
+            int ti = (int)b.x;
+            if ((uint)ti >= (uint)tiles) continue;
+            int k = tileRun[ti]++;
+            var a = splatA[i];
+            int o0 = k * 4, o1 = (MaxSplats + k) * 4;          // row 0, row 1 of the 2-row texture
+            splatData[o0] = a.x; splatData[o0 + 1] = a.y; splatData[o0 + 2] = a.z; splatData[o0 + 3] = a.w;
+            splatData[o1] = b.x; splatData[o1 + 1] = b.y; splatData[o1 + 2] = b.z; splatData[o1 + 3] = b.w;
+        }
+        UploadRaw(splatTex, splatData);
+        UploadRaw(splatRangeTex, rangeData);
         return n;
+    }
+
+    // A whole float texture from a CPU array in one copy (no per-pixel calls, no IL2CPP garbage).
+    private bool rawBroken;
+
+    private void UploadRaw(Texture2D tex, float[] data)
+    {
+        if (!rawBroken)
+        {
+            var h = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                tex.LoadRawTextureData(h.AddrOfPinnedObject(), data.Length * 4);
+                tex.Apply(false);
+                return;
+            }
+            catch (Exception e)
+            {
+                rawBroken = true;
+                Plugin.L.LogWarning($"Sanguine: can't upload textures in one copy in this build; doing it pixel by pixel: {e.Message}");
+            }
+            finally { h.Free(); }
+        }
+        int w = tex.width, ht = tex.height;
+        for (int y = 0; y < ht; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = (y * w + x) * 4;
+                tex.SetPixel(x, y, new Color(data[i], data[i + 1], data[i + 2], data[i + 3]));
+            }
+        tex.Apply(false);
     }
 
     private void UploadNeighbours()
@@ -1690,34 +2075,153 @@ internal sealed partial class FlowCore
             if (t != null && t.Ready) simRects.Add(TileRect(t.Index));
     }
 
-    private bool coverBroken;
+    // =====================================================================
+    //  Reading the GPU's results back (wetness map 4x a second, tile stats 2x a second)
+    //  AsyncGPUReadback hands them over a frame or two later without stalling anything.
+    //  ReadPixels, the fallback, makes the CPU wait until the GPU has finished all the work
+    //  queued so far: a small hitch every time (that was 6 times a second before 0.5.3).
+    // =====================================================================
 
-    private void ReadCoverage()
+    private bool coverBroken, asyncRead = true, readOrientKnown, readFlip;
+    private AsyncGPUReadbackRequest coverReq, statsReq;
+    private bool coverPending, statsPending;
+    private int coverReqFrame, statsReqFrame, coverReqEpoch, statsReqEpoch, readEpoch, readErrors;
+    private float[] coverRaw, statsRaw;
+    private float coverUsedAt = -1f;
+
+    private void RequestCoverage()
+    {
+        if (asyncRead && !coverBroken)
+        {
+            try
+            {
+                coverReq = AsyncGPUReadback.Request(coverRT, 0, (Il2CppSystem.Action<AsyncGPUReadbackRequest>)null);
+                coverPending = true;
+                coverReqFrame = Time.frameCount;
+                coverReqEpoch = readEpoch;
+                return;
+            }
+            catch (Exception e) { AsyncReadFailed(e); }
+        }
+        ReadCoverageNow();
+    }
+
+    private void RequestStats()
+    {
+        // (which way up rows come back is learnt from the wetness map first)
+        if (asyncRead && readOrientKnown)
+        {
+            try
+            {
+                statsReq = AsyncGPUReadback.Request(statsRT, 0, (Il2CppSystem.Action<AsyncGPUReadbackRequest>)null);
+                statsPending = true;
+                statsReqFrame = Time.frameCount;
+                statsReqEpoch = readEpoch;
+                return;
+            }
+            catch (Exception e) { AsyncReadFailed(e); }
+        }
+        ReadStatsNow();
+    }
+
+    private void PollReadbacks()
+    {
+        if (!coverPending && !statsPending) return;
+        try
+        {
+            if (coverPending && coverReq.done)
+            {
+                coverPending = false;
+                int size = T * CoverBlocks;
+                if (coverReqEpoch == readEpoch && TakeData(coverReq, ref coverRaw, size * size * 4))
+                {
+                    // (coverRT has not been drawn to since: no new map while one is on its way)
+                    if (!readOrientKnown) CheckReadOrientation(coverRaw);
+                    UseCoverage(coverRaw, coverReqFrame, readFlip);
+                }
+            }
+            if (statsPending && statsReq.done)
+            {
+                statsPending = false;
+                if (statsReqEpoch == readEpoch && TakeData(statsReq, ref statsRaw, 2 * T * T * 4))
+                    UseStats(statsRaw, statsReqFrame, readFlip);
+            }
+        }
+        catch (Exception e) { AsyncReadFailed(e); }
+    }
+
+    private bool TakeData(AsyncGPUReadbackRequest req, ref float[] raw, int floats)
+    {
+        if (req.hasError)
+        {
+            if (++readErrors >= 5) throw new Exception("the GPU read kept failing");
+            return false;                                       // try again with the next one
+        }
+        readErrors = 0;
+        int bytes = req.layerDataSize;
+        if (bytes < floats * 4) throw new Exception($"got {bytes} bytes back, expected {floats * 4}");
+        raw ??= new float[floats];
+        Marshal.Copy(req.GetDataRaw(0), raw, 0, floats);
+        return true;
+    }
+
+    private void AsyncReadFailed(Exception e)
+    {
+        if (!asyncRead) return;
+        asyncRead = false;
+        coverPending = statsPending = false;
+        Plugin.L.LogWarning($"Sanguine: can't read the GPU back without stalling in this game build; using ReadPixels (small hitches): {e.Message}");
+    }
+
+    // Which way up the rows come back is checked once against ReadPixels of the same texture.
+    // Until there is blood on the map the two look the same either way: checked again next time.
+    private void CheckReadOrientation(float[] raw)
+    {
+        int size = T * CoverBlocks;
+        var px = ReadNow(coverRT, coverCpu, size, size);
+        bool same = true, flipped = true, symmetric = true;
+        for (int y = 0; y < size && (same || flipped); y++)
+        {
+            int fy = size - 1 - y;
+            for (int x = 0; x < size; x++)
+            {
+                float a = raw[(y * size + x) * 4], s = px[y * size + x].r, f = px[fy * size + x].r;
+                if (a != s) same = false;
+                if (a != f) flipped = false;
+                if (s != f) symmetric = false;
+            }
+        }
+        if (!same && !flipped) throw new Exception("the wetness map came back different from what ReadPixels shows");
+        if (symmetric) return;
+        readFlip = !same;
+        readOrientKnown = true;
+        Plugin.L.LogInfo($"Sanguine: reading the wetness map back without stalls{(readFlip ? " (rows come back flipped)" : "")}");
+    }
+
+    private static Il2CppStructArray<Color> ReadNow(RenderTexture rt, Texture2D cpu, int w, int h)
+    {
+        var prev = RenderTexture.active;
+        RenderTexture.active = rt;
+        cpu.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
+        RenderTexture.active = prev;
+        return cpu.GetPixels();
+    }
+
+    private void ReadCoverageNow()
     {
         if (coverBroken) return;
         try
         {
             int size = T * CoverBlocks;
-            var prev = RenderTexture.active;
-            RenderTexture.active = coverRT;
-            coverCpu.ReadPixels(new Rect(0, 0, size, size), 0, 0, false);
-            RenderTexture.active = prev;
-            var px = coverCpu.GetPixels();
-            coverage ??= new float[size * size];
-            drainNow ??= new float[size * size];
-            drainCell ??= new float[size * size];
-            deepCell ??= new float[size * size];
-            int n = Math.Min(coverage.Length, px.Length);
+            var px = ReadNow(coverRT, coverCpu, size, size);
+            coverRaw ??= new float[size * size * 4];
+            int n = Math.Min(size * size, px.Length);
             for (int i = 0; i < n; i++)
             {
                 var c = px[i];
-                coverage[i] = c.r;                              // deepest liquid
-                drainNow[i] = c.g;                              // all blood that has drained off an edge here
-                drainCell[i] = c.b;                             // the cell most of it drained into
-                deepCell[i] = c.a;                              // the cell where it is deepest
+                coverRaw[i * 4] = c.r; coverRaw[i * 4 + 1] = c.g; coverRaw[i * 4 + 2] = c.b; coverRaw[i * 4 + 3] = c.a;
             }
-            CollectDrains();
-            CollectCeilingDrips(0.25f);                         // (read every quarter second)
+            UseCoverage(coverRaw, int.MaxValue, false);
         }
         catch (Exception e)
         {
@@ -1725,6 +2229,47 @@ internal sealed partial class FlowCore
             coverage = null;
             Plugin.L.LogWarning($"Sanguine: no wetness map in this game build (splashes and smears use whole-tile wetness): {e.Message}");
         }
+    }
+
+    // `askedFrame`: when the read was asked for. Tiles set up in a slot since then: their part of
+    // it is the slot's old tile, so it is left out this time.
+    private void UseCoverage(float[] raw, int askedFrame, bool flip)
+    {
+        int size = T * CoverBlocks, n = size * size;
+        coverage ??= new float[n];
+        drainNow ??= new float[n];
+        drainCell ??= new float[n];
+        deepCell ??= new float[n];
+        for (int y = 0; y < size; y++)
+        {
+            int src = (flip ? size - 1 - y : y) * size * 4, dst = y * size;
+            for (int x = 0; x < size; x++, src += 4)
+            {
+                coverage[dst + x] = raw[src];                   // deepest liquid
+                drainNow[dst + x] = raw[src + 1];               // all blood that has drained off an edge here
+                drainCell[dst + x] = raw[src + 2];              // the cell most of it drained into
+                deepCell[dst + x] = raw[src + 3];               // the cell where it is deepest
+            }
+        }
+        foreach (var t in slots)
+            if (t != null && t.BornFrame >= askedFrame) ForgetBlocks(t.Index);
+        float now = Time.unscaledTime;
+        float interval = coverUsedAt < 0f ? 0.25f : Math.Clamp(now - coverUsedAt, 0.01f, 1f);
+        coverUsedAt = now;
+        CollectDrains();
+        CollectCeilingDrips(interval);
+    }
+
+    private void ForgetBlocks(int idx)
+    {
+        int size = T * CoverBlocks, tx = idx % T, tz = idx / T;
+        for (int z = 0; z < CoverBlocks; z++)
+            for (int x = 0; x < CoverBlocks; x++)
+            {
+                int i = (tz * CoverBlocks + z) * size + tx * CoverBlocks + x;
+                coverage[i] = deepCell[i] = drainCell[i] = 0f;
+                drainNow[i] = drainSeen != null ? drainSeen[i] : 0f;   // nothing new drained
+            }
     }
 
     // deepest liquid near a point (within one block, ~6 cm, of it); falls back to the tile's deepest
@@ -1746,37 +2291,63 @@ internal sealed partial class FlowCore
         return mx;
     }
 
-    private void ReadStats()
+    private void ReadStatsNow()
     {
-        var prev = RenderTexture.active;
-        RenderTexture.active = statsRT;
-        statsCpu.ReadPixels(new Rect(0, 0, 2 * T, T), 0, 0, false);
-        RenderTexture.active = prev;
+        int w = 2 * T;
+        var px = ReadNow(statsRT, statsCpu, w, T);
+        statsRaw ??= new float[w * T * 4];
+        int n = Math.Min(w * T, px.Length);
+        for (int i = 0; i < n; i++)
+        {
+            var c = px[i];
+            statsRaw[i * 4] = c.r; statsRaw[i * 4 + 1] = c.g; statsRaw[i * 4 + 2] = c.b; statsRaw[i * 4 + 3] = c.a;
+        }
+        UseStats(statsRaw, int.MaxValue, false);
+    }
 
-        var px = statsCpu.GetPixels();
+    // Per tile, two pixels: even x = deepest liquid along its L R D U edges (spreads onto new
+    // tiles), odd x = (volume, deepest liquid, most stain, deepest drawn).
+    private void UseStats(float[] raw, int askedFrame, bool flip)
+    {
         int w = 2 * T;
         float now = Time.time, edge = Settings.SpawnEdgeDepth.Value;
         int spawned = 0;
         for (int i = 0; i < slots.Length; i++)
         {
             var t = slots[i];
-            if (t == null || !t.Ready) continue;
+            if (t == null || !t.Ready || t.BornFrame >= askedFrame) continue;   // the slot's old tile
             int tx = i % T, tz = i / T;
-            Color e = px[tz * w + 2 * tx];
-            Color m = px[tz * w + 2 * tx + 1];
-            if (m.g > 1e-5f) t.LastWet = now;
-            t.MaxDepth = m.g;
-            maxDepthSeen = Math.Max(maxDepthSeen, m.g);
-            maxShownSeen = Math.Max(maxShownSeen, m.a);
+            int row = (flip ? T - 1 - tz : tz) * w;
+            int e = (row + 2 * tx) * 4, m = (row + 2 * tx + 1) * 4;
+            float deepest = raw[m + 1];
+            if (deepest > 1e-5f) t.LastWet = now;
+            t.MaxDepth = deepest;
+            maxDepthSeen = Math.Max(maxDepthSeen, deepest);
+            maxShownSeen = Math.Max(maxShownSeen, raw[m + 3]);
             if (spawned >= 8) continue;
-            float[] edges = { e.r, e.g, e.b, e.a };
             for (int d = 0; d < 4 && spawned < 8; d++)
             {
-                if (edges[d] > edge && t.Nb[d] == null)
+                if (raw[e + d] > edge && t.Nb[d] == null)
                 {
                     if (SpawnNeighbour(t, d) != null) spawned++;
                 }
             }
         }
+    }
+
+    // for the debug line
+    private string PerfStatus()
+    {
+        int[] n = new int[lodMesh.Length];
+        foreach (var t in slots)
+            if (t?.View != null && t.View.Lod >= 0 && t.View.Lod < n.Length) n[t.View.Lod]++;
+        string reads = asyncRead ? (readOrientKnown ? "async" : "async (checking)") : "ReadPixels";
+        string scan = $"tiles scanned {bakeTilesDone} (blocks filled in {bakeBlocksFilled}, scanned cell by cell {bakeBlocksScanned}, " +
+                      $"queries {bakeQueries}, slowest frame {bakeMsMax:0.0} ms, most waiting {bakeWaitMax}{(boxBroken ? ", no box test" : "")})";
+        bakeWaitMax = 0;
+        bakeTilesDone = bakeBlocksFilled = bakeBlocksScanned = bakeQueries = 0;
+        bakeMsMax = 0;
+        return $"tile meshes by detail full {n[0]}/half {n[1]}/quarter {n[2]}/eighth {n[3]}, " +
+               $"depth texture for reflections {(depthWanted && depthOk ? "on" : "off")}, GPU reads {reads}, {scan}";
     }
 }

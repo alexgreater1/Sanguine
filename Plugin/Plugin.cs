@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.5.1";
+    public const string Version = "0.5.6";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -46,14 +46,15 @@ public class Plugin : BasePlugin
 
 internal static class Settings
 {
-    public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid;
+    public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid,
+        FluidDroplets;
     public static ConfigEntry<string> BloodColor, Footprints;
     public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame;
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed;
+        DryingSpeed, SpatterAmount, DropletSize;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -70,6 +71,30 @@ internal static class Settings
     public static float OxidiseTime() => Drying < 0.001f ? Forever : System.Math.Max(1f, OxidiseSeconds.Value) / Drying;
     public static float DryRateNow() => DryRate.Value * Drying;
     public static float EvaporationNow() => Evaporation.Value * Drying;
+
+    // ---- Thickness: 4 is real blood. Thicker blood does not only flow slower (which alone barely
+    // shows: a pool's final shape is set by how well its edge holds, not by speed), it holds
+    // together: towards 25 pools stay small, tall and blobby, drops stay where they land as round
+    // beads, and walls hold on to it, like jelly. Thinner than 4 it runs out flat like water. ----
+    public static float ThickNow => System.Math.Clamp(Thickness.Value, 0.25f, 25f);
+    /// 0 at real blood (4) and below, 1 at the jelly end (25); log scale like the menu's slider
+    public static float Jelly => System.Math.Clamp((float)(System.Math.Log(ThickNow / 4f) / System.Math.Log(25.0 / 4.0)), 0f, 1f);
+    /// 0 at real blood and above, 1 at the water end (0.25)
+    public static float Watery => System.Math.Clamp((float)(System.Math.Log(4f / ThickNow) / System.Math.Log(16.0)), 0f, 1f);
+    /// how deep a pool's edge must be before it spreads (on SpreadDepth)
+    public static float HoldScale() => (1f + 2.5f * Jelly) * (1f - 0.7f * Watery);
+    /// how steep the surface must be before blood moves at all (on YieldDepth)
+    public static float YieldScale() => 1f + 20f * Jelly;
+    /// how deep blood must gather on a wall before it runs (on WallStick)
+    public static float StickScale() => (1f + 3f * Jelly) * (1f - 0.5f * Watery);
+    /// how far a landing drop spreads
+    public static float SplatSpreadScale() => (1f - 0.4f * Jelly) * (1f + 0.3f * Watery);
+    /// how tall pools are drawn: thicker blood and a higher Pool height (SpreadDepth) stand taller
+    public static float LookThickScale()
+    {
+        float pool = System.Math.Clamp(0.45f + 0.55f * System.Math.Max(0f, SpreadDepth.Value) / 0.0012f, 0.45f, 2.3f);
+        return (1f + 0.8f * Jelly) * (1f - 0.5f * Watery) * pool;
+    }
 
     // ---- changes made in the in-game menu: kept in memory while a slider is dragged, written
     // to the .cfg half a second after the last change (writing it every frame would be wasteful) ----
@@ -163,7 +188,7 @@ internal static class Settings
         MaxStepsPerFrame = c.Bind("Quality", "MaxStepsPerFrame", 6, "Cap on simulation steps in a single frame.");
 
         Gravity = c.Bind("Fluid", "Gravity", 9.81f, "m/s^2.");
-        Thickness = c.Bind("Fluid", "Thickness", 4.0f, "How viscous (thick) blood is: flow is this many times slower than runny blood (1 = runny like early versions), thin films stick longer, and runs down slopes creep. 0.25 (like water) to 25 (like jelly). Changes apply while the game is running.");
+        Thickness = c.Bind("Fluid", "Thickness", 4.0f, "How viscous (thick) blood is: flow is this many times slower than runny blood (1 = runny like early versions), thin films stick longer, and runs down slopes creep. Above 4 (real blood) it also holds together: pools stay smaller and taller, drops land as round beads and walls hold on to it, until at 25 it sits in blobs like jelly; below 4 it runs out flat like water (0.25). Changes apply while the game is running.");
         DryingSpeed = c.Bind("Fluid", "DryingSpeed", 1.0f, "How fast blood clots, skins over, darkens and dries: a multiplier on ClotSeconds, OxidiseSeconds, DryRate and Evaporation (0 = stays fresh and wet forever, 2 = twice as fast). Changes apply while the game is running.");
         SpreadDepth = c.Bind("Fluid", "SpreadDepth", 0.0012f, "How deep (m) blood must be at a pool's edge before it creeps onto dry floor, like surface tension holding a real pool together. Higher = smaller, thicker pools; 0 = spreads into a thin film. Slopes overcome it, so runs still flow. Changes apply while the game is running.");
         FlowDamping = c.Bind("Advanced", "FlowDamping", 120f, "How quickly flow loses momentum (1/s). High keeps the flow calm (no water-like waves). Flow speed is set by Thickness, not this.");
@@ -194,6 +219,7 @@ internal static class Settings
         SplatRadius = c.Bind("Feed", "SplatRadius", 0.003f, "Base radius (m) of a landing drop. Smaller = finer specks.");
         SplatRadiusPerSqrtMl = c.Bind("Feed", "SplatRadiusPerSqrtMl", 0.007f, "Extra landing radius per sqrt(ml).");
         SplatterVariation = c.Bind("Feed", "SplatterVariation", 1.0f, "How varied drops are: random sizes, and small satellite droplets thrown around each drop (0 = every drop exactly as the game reports it, 2 = very varied).");
+        SpatterAmount = c.Bind("Feed", "SpatterAmount", 1.5f, "While all blood is fluid: how much the game's own drop splats, mist and body prints leave on floors (1 = as big as the game draws them; higher = bigger, splashier and more spread out, like the game's exaggerated splatter; 0 = none).");
         SpawnEdgeDepth = c.Bind("Feed", "SpawnEdgeDepth", 0.0002f, "Depth (m) at a tile edge that makes the neighbouring tile appear.");
 
         DepthExaggeration = c.Bind("Look", "DepthExaggeration", 1.0f, "Multiplier on PoolThickness. Changes apply while the game is running.");
@@ -210,6 +236,8 @@ internal static class Settings
         EdgeDetail = c.Bind("Look", "EdgeDetail", 1.0f, "How splashy and scalloped pool edges are (0 = smooth outlines). Changes apply while the game is running.");
         Brightness = c.Bind("Look", "Brightness", 1.0f, "Multiplier on the blood colour. Lower = darker. Changes apply while the game is running.");
         Shine = c.Bind("Look", "Shine", 0.6f, "How much wet blood shimmers: reflections of the room and small glints (0 = matte, 1 = very glossy). Changes apply while the game is running.");
+        FluidDroplets = c.Bind("Look", "FluidDroplets", true, "While all blood is fluid: blood flying through the air is drawn as Sanguine's fluid too (glossy beads of the same blood as the pools, stretched along their motion) instead of the game's own droplet particles. Where they fly and land is still the game's. Changes apply while the game is running.");
+        DropletSize = c.Bind("Look", "DropletSize", 2.0f, "How big flying droplets are drawn, as a multiple of their real size (2 = twice as wide, which matches the splats they leave on the floor better). Only changes the look, not how much blood they carry. Changes apply while the game is running.");
         Variation = c.Bind("Look", "Variation", 1.0f, "Natural variation across a pool: brighter thin films, darker deep spots, mottling, clots and ripples (0 = one flat colour). Changes apply while the game is running.");
 
         file = c;

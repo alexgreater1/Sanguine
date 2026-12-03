@@ -44,16 +44,24 @@ The game renders in GAMMA colour space.
 - The game's own marks (spatter, mist, smears, runs, curtains, footprints) are decal batches in two
   `BloodCanvas`es, `LabEffects.canvas` and `.speckles` (`all` = batches; `Batch.World`, `Batch.Renderer`).
   `AllBloodFluid` hides the World batches (forceRenderingOff) and feeds what the fluid doesn't already get:
-  `LabEffects.Mist`/`MistAt` (own rays), smears via `BloodShapes.Smear` (every smear piece; floor checked by a
-  ray) and `LabEffects.SmearEnd` (floors only), others'
-  `Footprint`s (Sanguine prints). FlowCore.AllBlood.cs; the debug line ends with its counts.
+  `LabEffects.Mist`/`MistAt` (own rays; misses fall to the floor), smears via `BloodShapes.Smear` (every smear
+  piece; floor checked by a ray; not inside `LabEffects.Wipe`, which redraws old marks; ml/s budget) and
+  `LabEffects.SmearEnd` (floors only), others' `Footprint`s (Sanguine prints), drop landings the game only
+  paints (`LabEffects.LandOn` -> `BloodShapes.Splat`, framed by `MarkBuilder.Origin/Normal/U`), `LabEffects.Deposit`
+  floor calls that never reach `BloodPools.Deposit`, and body prints (`LabEffects.Print`). Floor blood already
+  fed this frame near the same spot is skipped (`GameHooks.NoteFloorFed`/`FedNear`). `SpatterAmount` scales
+  splats/spray/mist. FlowCore.AllBlood.cs; the debug line ends with its counts.
+  To see which game functions call which (no symbols): the scratch tool approach in "Debugging a native crash"
+  (RVAs from `BepInEx/dummy`, then scan GameAssembly.dll for `E8` calls to a method's RVA).
 - Player: `LabPlayer` (`Session.Player`, `mine` body with `Feet`, `StepGrounded`, `WalkVelocity`).
 - Other mods followed: CARL Blood Colors (`BloodColorsPlugin`: preset/custom/rainbow/opacity, read by reflection), CARL Silly Cat (`SillyCatPlugin`: paw prints).
 
 ## In-game menu (Menu.cs)
 The game's menus are IMGUI (`LabHUD.OnGUI`). A postfix on `LabHUD.GoreTab(Rect body)` appends Sanguine's
 rows with the game's own widgets (`FoldRow`, `SwitchRow`, `SliderRow`, `NextRow`, styles `uBtnQuiet`/`uBtn`),
-so no custom UI or input is needed. Choices are sliders stepping through named options. The config has
+so no custom UI or input is needed. `FoldRow` returns true only in the event its header is clicked
+(a toggle request), NOT the open state: `if (hud.FoldRow(...)) open = !open;` (0.5.0-0.5.2 assigned it, so the
+sections could never open). `SwitchRow`/`SliderRow` do return the new value. (Read from the machine code.) Choices are sliders stepping through named options. The config has
 `SaveOnConfigSet = false`; menu changes call `Settings.MarkDirty()` and are written by `SaveIfDirty()`
 0.5 s after the last change (own writes don't trigger the live reload).
 
@@ -68,7 +76,7 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
    `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
-   `LabEffects.SmearEnd`, `BloodShapes.Smear`, `LabHUD.GoreTab` (the menu; plus the row widgets above).
+   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `LabHUD.GoreTab` (the menu; plus the row widgets above).
    A hook whose method gained a by-ref game-struct parameter is refused (warning in the log), not a crash.
 4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
    Pelvis, Chest, Head, Injuries), `HitZone` (Region, Body, Blood = BloodContact: Touching,
@@ -86,8 +94,41 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
 4. Pool tendrils (0.4.1): floor channels lower the edge hold (ChannelAt in the sim's FLUX), big gushes throw fingers (Spatter); setting PoolTendrils, works
 5. All blood is fluid + in-game menu (0.5.0, repo public from here): AllBloodFluid (on), Settings > Gore rows,
    blood styles, DryingSpeed (scales clot/oxidise/dry/evaporation), Thickness range 0.25..25, Gravity slider;
-   0.5.0 crashed on level load (SmearCut hook, see above); 0.5.1 fixes it, waiting for the owner's test
-   (mist/smear amounts are first guesses: their first 3 calls are logged with DebugLog)
+   0.5.0 crashed on level load (SmearCut hook, see above); 0.5.1 fixed it (owner confirmed). Owner's test of 0.5.1:
+   hidden game stains weren't replaced well, some drops never reached the floor fluid (LandOn paints most landings
+   without BloodPools.Deposit), wanted more exaggerated floor splatter. 0.5.2 feeds splats/prints/unpooled deposits,
+   SpatterAmount (1.5), splashier mist, smear budget; waiting for the owner's test (splat D units and print
+   amounts are guesses: first 3 of each are logged with DebugLog)
+6. 0.5.3: menu fixed (FoldRow, above), dimmer highlights (PEAK_REFL / PEAK_SOFT in the surface shader), speed:
+   splats sorted per tile (_CFSplatRange) and pushers masked per tile (_CFPushMask) so cells skip far ones,
+   unsigned tile maths, mesh LOD by distance (_TileInfo.z = grid step), depth texture only while wet blood is
+   in view, AsyncGPUReadback (GetDataRaw, orientation checked once vs ReadPixels) instead of ReadPixels stalls,
+   raw texture uploads, cached shader property IDs (FlowCore.Id). Debug line ends with the LOD/depth/read state.
+   Owner confirmed: menu works, lag better.
+7. 0.5.4: big sprays (shotgun/AK) landed seconds late in waves: the per-cell floor scan (~33k physics queries
+   per tile, one tile live per frame). Now adaptive (BakeTile: 17x17 lattice, 8x8 blocks filled in when level
+   and a Physics.CheckBox finds nothing on them, else per cell; budget = queries + 3 ms), up to 8 tiles go live
+   per frame (bedOps + stagingPool), tiles with blood waiting scan first, MaxSplats/MAX_SPLATS 1024.
+   Thickness now holds blood together (Settings.Jelly/Watery: hold, yield, wall stick, splat spread, drawn
+   thickness, ripples, edge detail, tendrils); Pool height also sets drawn thickness; Drying speed slider to 10x.
+8. 0.5.5: owner's log of 0.5.4 showed the scan queue still backing up (up to 68 tiles), mostly WALL tiles (still
+   per cell). Walls/ceilings now use the same lattice + blocks (ScanWallCell / BakeWallBlock in FlowCore.Walls.cs:
+   oriented CheckBox in front of flat blocks, a slab box for empty ones). Debug line: "most waiting" = peak queue.
+   Owner wants all blood fluid, incl. drops in the air: FlowCore.Drops.cs hides the game's droplet renderer
+   (BloodDroplets.Renderer.forceRenderingOff) and draws drops[0..count) as camera-facing quads, shader
+   Hidden/CarlFlow/Drops (rounded in the pixel shader, lit like the wound pools), DropletSize (2x) their real
+   diameter, stretched along velocity. Settings FluidDroplets / DropletSize (Look; menu rows).
+   0.5.5's drops were invisible (log: up to 348 built): quads wound counter-clockwise from the camera, so
+   culled. 0.5.6: clockwise order + Cull Off in the shader. Scan queue peaked at 29 in the 0.5.5 log (was 68).
+   Owner confirmed drops show and likes them; 0.5.6 pushed public.
+Next (owner's order, when they're back):
+- Cavity pooling (`CavityPoolingUnfinished`, FlowCore.Cavities.cs): owner wants it working now that the game's
+  wound deformation was overhauled (the old pool floated above wounds / showed in the wrong place).
+- Lag: owner found it is mostly there while the CARL that made the blood is still on the map; deleting him
+  removes most of it, however much blood there is. So it's per-body work, not the fluid: suspects are
+  ListBodies/RefreshPartPositions, pushers from body parts (GatherPushers), NoteBleeding/TrackDrop per game
+  droplet (Emit prefix), wall smears (UpdateWallSmears), cavities, LungFroth body checks. Profile those first.
+- If floor blood still lags in big bursts: let BakeStep use more than 3 ms while tiles with blood are waiting.
 Game 0.10.64f (gore overhaul) needed no changes.
 Later: cavity pooling (setting `Experimental/CavityPoolingUnfinished`, off: pool floats above wounds).
 

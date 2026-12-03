@@ -73,7 +73,37 @@ internal static class GameHooks
         fed += Hook(h, typeof(LabEffects), nameof(LabEffects.MistAt), nameof(MistPrefix), nameof(MistPostfix));
         fed += Hook(h, typeof(LabEffects), nameof(LabEffects.SmearEnd), nameof(SmearEndPrefix), nameof(SmearPostfix));
         fed += Hook(h, typeof(BloodShapes), nameof(BloodShapes.Smear), nameof(ShapeSmearPrefix), null);
-        if (fed < 4) Plugin.L.LogWarning($"Sanguine: only {fed} of 4 hooks for the game's mist and body smears are in (those not hooked stay hidden when all blood is fluid)");
+        fed += Hook(h, typeof(LabEffects), nameof(LabEffects.Wipe), nameof(WipePrefix), nameof(WipePostfix));
+        // drops landing that the game only paints (LabEffects.LandOn draws them with BloodShapes.Splat
+        // and only sometimes passes them to the pools), and prints of bloody bodies pressed on floors
+        fed += Hook(h, typeof(BloodShapes), nameof(BloodShapes.Splat), nameof(SplatPrefix), null);
+        fed += Hook(h, typeof(LabEffects), nameof(LabEffects.Print), nameof(PrintPrefix), null);
+        if (fed < 7) Plugin.L.LogWarning($"Sanguine: only {fed} of 7 hooks for the game's mist, splats, prints and body smears are in (those not hooked stay hidden when all blood is fluid)");
+    }
+
+    // ---- floor blood the fluid got this frame: the game may draw a splat or a print at the same
+    // spot for the same blood, which is then not fed twice ----
+    private static readonly System.Collections.Generic.List<Vector3> fedFloor = new();
+    private static int fxFloorDepth, wipeDepth;
+    private static bool fxFloorPooled;
+    internal static int FxFloorFed, SplatsSeen, PrintsSeen;
+    private static int loggedSplats, loggedPrints;
+
+    internal static void NoteFloorFed(Vector3 p)
+    {
+        if (fxFloorDepth > 0) fxFloorPooled = true;
+        if (fedFloor.Count < 512) fedFloor.Add(p);
+    }
+
+    private static bool FedNear(Vector3 p, float r)
+    {
+        float r2 = r * r;
+        foreach (var q in fedFloor)
+        {
+            float dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+            if (dx * dx + dy * dy + dz * dz < r2) return true;
+        }
+        return false;
     }
 
     private static int Hook(Harmony h, Type type, string method, string prefix, string postfix)
@@ -120,7 +150,11 @@ internal static class GameHooks
         return true;
     }
 
-    internal static void NewFrame() { depth = 0; mistDepth = 0; smearDepth = 0; }
+    internal static void NewFrame()
+    {
+        depth = 0; mistDepth = 0; smearDepth = 0; fxFloorDepth = 0; wipeDepth = 0;
+        fedFloor.Clear();
+    }
 
     internal static void WallEnter(Vector3 point, Vector3 normal, Collider surface, float ml, bool fromPools)
     {
@@ -148,7 +182,11 @@ internal static class GameHooks
                                  $"at ({point.x:0.##}, {point.y:0.##}, {point.z:0.##}), facing ({normal.x:0.##}, {normal.y:0.##}, {normal.z:0.##}), {ml:0.####} ml");
             }
             if (wall) WallEnter(point, normal, surface, ml, fromPools: false);
-            else EffectsOnFloors++;
+            else
+            {
+                EffectsOnFloors++;
+                if (fxFloorDepth++ == 0) fxFloorPooled = false;
+            }
         }
         catch (Exception e)
         {
@@ -157,10 +195,68 @@ internal static class GameHooks
         }
     }
 
-    private static void FxDepositPostfix(Vector3 normal)
+    // A floor call that never reached BloodPools.Deposit (the game only painted it): while all
+    // blood is fluid that blood would be lost with the hidden stain, so the fluid gets it here.
+    private static void FxDepositPostfix(Vector3 point, Vector3 normal, Collider surface, float ml)
     {
-        if (normal.y < 0.5f) WallExit();
+        if (normal.y < 0.5f) { WallExit(); return; }
+        if (fxFloorDepth <= 0 || --fxFloorDepth > 0 || fxFloorPooled || broken) return;
+        try
+        {
+            if (!FlowCore.AllBloodActive) return;
+            FlowCore.QueueDeposit(point, normal, surface, ml);
+            NoteFloorFed(point);
+            FxFloorFed++;
+        }
+        catch { /* never disturb the game's blood */ }
     }
+
+    // ---- the game's drop splats: BloodShapes.Splat, inside LabEffects.LandOn (and blades) ----
+    // The mark is framed (MarkBuilder.Frame) at the landing point before it is drawn.
+    // Names must match BloodShapes.Splat's parameters.
+    private static void SplatPrefix(MarkBuilder m, float D, float mm, float coverage)
+    {
+        try
+        {
+            if (m == null || !FlowCore.AllBloodActive) return;
+            var o = m.Origin;
+            var n = m.Normal;
+            SplatsSeen++;
+            if (Settings.DebugLog.Value && loggedSplats < 3)
+            {
+                loggedSplats++;
+                Plugin.L.LogInfo($"Sanguine: game splat at ({o.x:0.##}, {o.y:0.##}, {o.z:0.##}), facing ({n.x:0.##}, {n.y:0.##}, {n.z:0.##}), D {D:0.####}, {mm:0.###} mm, coverage {coverage:0.##}");
+            }
+            if (n.y < 0.5f) return;                               // walls: followed droplets already
+            if (fxFloorDepth > 0 || FedNear(o, 0.06f)) return;    // the same blood, already fed
+            FlowCore.QueueGameSplat(o, m.U, D, mm, coverage);
+        }
+        catch { /* never disturb the game's splats */ }
+    }
+
+    // ---- prints of bloody bodies pressed on floors (and the game's own drop prints) ----
+    // Names must match LabEffects.Print's parameters.
+    private static void PrintPrefix(Vector3 point, Vector3 normal, Collider surface, float radius, float mm, float ml)
+    {
+        try
+        {
+            if (!FlowCore.AllBloodActive) return;
+            PrintsSeen++;
+            if (Settings.DebugLog.Value && loggedPrints < 3)
+            {
+                loggedPrints++;
+                Plugin.L.LogInfo($"Sanguine: game print at ({point.x:0.##}, {point.y:0.##}, {point.z:0.##}), facing ({normal.x:0.##}, {normal.y:0.##}, {normal.z:0.##}), radius {radius:0.####}, {mm:0.###} mm, {ml:0.####} ml");
+            }
+            if (normal.y < 0.5f) return;
+            if (fxFloorDepth > 0 || FedNear(point, 0.06f)) return;   // inside LabEffects.Deposit: fed there
+            FlowCore.QueueGamePrint(point, normal, surface, radius, mm, ml);
+        }
+        catch { /* never disturb the game's prints */ }
+    }
+
+    // ---- LabEffects.Wipe redraws marks a body slides over as smears: blood already there ----
+    private static void WipePrefix() => wipeDepth++;
+    private static void WipePostfix() { if (wipeDepth > 0) wipeDepth--; }
 
     // The game's own footprints: skipped where CarlFlow is printing the player's (returns false);
     // while all blood is fluid, everyone else's are drawn as Sanguine's prints instead.
@@ -212,7 +308,7 @@ internal static class GameHooks
     // Names must match BloodShapes.Smear's parameters.
     private static void ShapeSmearPrefix(Vector3 fromL, Vector3 fromR, Vector3 toL, Vector3 toR, float fromMm, float toMm)
     {
-        if (smearDepth > 0) return;
+        if (smearDepth > 0 || wipeDepth > 0) return;
         try { FlowCore.QueueShapeSmear(fromL, fromR, toL, toR, fromMm, toMm); }
         catch { /* never disturb the game's smears */ }
     }
