@@ -24,6 +24,7 @@ Shader "Hidden/CarlFlow/Print"
             float4 _CFColor;     // blood colour (global, follows CARL Blood Colors)
             float4 _CFTint;      // x = brightness, w = opacity
             float4 _PrintInfo;   // x = 1 paw / 0 shoe, y = side (+1 right foot, -1 left), z = how much blood 0..1, w = seed
+            float4 _PrintAge;    // x = when it was made (shader time), y = 1 / seconds to darken like the pools (0 = never)
 
             struct v2f
             {
@@ -59,6 +60,14 @@ Shader "Hidden/CarlFlow/Print"
             float Ell(float2 q, float2 c, float2 r) { return (length((q - c) / r) - 1.0) * min(r.x, r.y); }
             float SMin(float a, float b, float k) { float h = saturate(0.5 + 0.5 * (b - a) / k); return lerp(b, a, h) - k * h * (1.0 - h); }
 
+            // browning made for red blood: other colours (white, grey, green...) only darken (as in
+            // CarlFlowSurface.shader)
+            float3 Browned(float3 col, float3 f)
+            {
+                float redLead = saturate(1.25 * max(col.r - max(col.g, col.b), 0.0) / max(col.r, 1e-4));
+                return col * lerp(f.rrr, f, redLead);
+            }
+
             // A cat's paw: a broad, three-lobed main pad and four oval toe beans in an arc.
             // The arc leans a little to the outside of each foot.
             float Paw(float2 q, float side)
@@ -73,14 +82,13 @@ Shader "Hidden/CarlFlow/Print"
                 return min(pad, min(min(t1, t2), min(t3, t4)));
             }
 
-            // A shoe sole: the ball of the foot, the outer edge of the arch, and a separate heel,
-            // with tread grooves across it.
-            float Shoe(float2 q, float side, out float tread)
+            // A shoe sole: the ball of the foot, the outer edge of the arch, and a separate heel.
+            // (0.5.6 also drew tread grooves; HLSL's ?: runs both sides, so paws got the stripes too.)
+            float Shoe(float2 q, float side)
             {
                 float fore = Ell(q, float2(0.04 * side, 0.3), float2(0.86, 0.64));
                 float waist = Ell(q, float2(0.28 * side, -0.22), float2(0.42, 0.36));
                 float heel = Ell(q, float2(0.06 * side, -0.7), float2(0.64, 0.27));
-                tread = step(0.42, frac(q.y * 6.5 + 0.15 * sin(q.x * 3.0)));
                 return min(SMin(fore, waist, 0.15), heel);
             }
 
@@ -90,23 +98,28 @@ Shader "Hidden/CarlFlow/Print"
                 float side = _PrintInfo.y >= 0 ? 1.0 : -1.0;
                 q.x *= side;                                  // right and left feet are mirror images
                 float amount = saturate(_PrintInfo.z);
-                float tread = 1.0;
-                float d = _PrintInfo.x > 0.5 ? Paw(q, 1.0) : Shoe(q, 1.0, tread);
+                float d = _PrintInfo.x > 0.5 ? Paw(q, 1.0) : Shoe(q, 1.0);
 
                 // soft edge (anti-aliased with the pixel's size)
                 float aa = max(fwidth(d), 0.004);
                 float shape = 1.0 - smoothstep(-aa, aa, d);
                 clip(shape - 0.001);
 
-                // breaks up into patches as the foot runs out of blood
+                // breaks up into patches as the foot runs out of blood; each patch is solid blood
                 float n = 0.65 * Noise(q * 4.0 + _PrintInfo.w * 17.0) + 0.35 * Noise(q * 11.0 + _PrintInfo.w * 5.3);
-                float cover = saturate((n - (0.95 - amount)) * 5.0);
-                // blood gathers at a print's rim; tread grooves carry less
-                float rim = smoothstep(-0.09, -0.01, d);
-                float ink = cover * lerp(0.45, 1.0, tread) * lerp(0.75, 1.0, rim);
+                float cover = smoothstep(0.0, 0.08, n - (0.95 - amount));
+                clip(cover - 0.01);
 
-                float3 col = _CFColor.rgb * _CFTint.x * lerp(0.7, 0.92, amount) * lerp(1.0, 0.85, rim);
-                float alpha = shape * ink * lerp(0.6, 0.95, amount) * saturate(_CFTint.w);
+                // The same blood as the pools: a thin film's scarlet (blood gathers a little darker
+                // at the rim), darkening as it oxidises, then drying to a stain's dark red, on the
+                // pools' clock (Drying speed).
+                float3 base = _CFColor.rgb;
+                float age = max(0.0, _Time.y - _PrintAge.x) * _PrintAge.y;
+                float rim = smoothstep(-0.09, -0.01, d);
+                float3 fresh = base * 1.12 * lerp(1.0, 0.88, saturate(age)) * lerp(1.0, 0.9, rim);
+                float3 dried = Browned(base, float3(0.75, 1.3, 1.0)) * lerp(1.0, 0.85, rim);
+                float3 col = lerp(fresh, dried, saturate(age * 1.5 - 0.3)) * _CFTint.x;
+                float alpha = shape * cover * saturate(_CFTint.w);
                 fixed4 c = fixed4(col, alpha);
                 UNITY_APPLY_FOG(i.fogCoord, c);
                 return c;

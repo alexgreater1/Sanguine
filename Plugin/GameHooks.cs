@@ -66,6 +66,11 @@ internal static class GameHooks
             if (Settings.DebugLog.Value) Plugin.L.LogInfo($"Sanguine: not counting hanging drops: {e.Message}");
         }
 
+        // a body's own bleeding reaching a surface: near a wound hollow holding blood it wells up
+        // into the hollow instead (FlowCore.Cavities)
+        if (Hook(h, typeof(BodyBlood), nameof(BodyBlood.Put), nameof(BodyPutPrefix), null) == 0)
+            Plugin.L.LogWarning("Sanguine: pools in wounds only fill from the game's drips (the body's bleeding onto the floor isn't followed)");
+
         // "All blood is fluid": blood the game only ever paints as marks (FlowCore.AllBlood)
         // Not SmearCut / SmearSegment / SmearLay: they take `ref SmearPiece` (see SafeToHook).
         int fed = 0;
@@ -166,6 +171,14 @@ internal static class GameHooks
     internal static void WallExit()
     {
         if (depth > 0) depth--;
+    }
+
+    // Names must match BodyBlood.Put's parameters. Returns false: the game skips it (the wound took it).
+    private static bool BodyPutPrefix(BodyBlood __instance, Vector3 p, float ml)
+    {
+        if (broken) return true;
+        try { return !FlowCore.OnBodyPut(__instance, p, ml); }
+        catch { return true; }
     }
 
     // Names must match LabEffects.Deposit's parameters.

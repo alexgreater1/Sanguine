@@ -233,6 +233,16 @@ Shader "Hidden/CarlFlow/Surface"
             return 1.0 - abs(n * 2.0 - 1.0);
         }
 
+        // Browning (drying, skin, stains) is a shift made for red blood. Red gets all of it; a
+        // colour without a red lead (CARL Blood Colors' white, grey, black, green, blue) only
+        // darkens as red would, so it keeps its hue (the green-heavy factors gave white blood
+        // green rims).
+        float3 Browned(float3 col, float3 f)
+        {
+            float redLead = saturate(1.25 * max(col.r - max(col.g, col.b), 0.0) / max(col.r, 1e-4));
+            return col * lerp(f.rrr, f, redLead);
+        }
+
         // Cellular pattern for froth: x = distance to the nearest bubble centre, y = to the second
         // nearest (y - x is small on the walls between bubbles), zw = offset from the nearest
         // centre (used to dome each bubble so it catches its own glint). In cell units.
@@ -594,14 +604,14 @@ Shader "Hidden/CarlFlow/Surface"
             fresh *= lerp(1.0, 0.88, s.w);
             // skinned-over blood is duller and slightly browner; the torn skin's edge catches
             // a little more light, like a lifted flap
-            fresh = lerp(fresh, fresh * float3(0.72, 0.58, 0.56), skin);
+            fresh = lerp(fresh, Browned(fresh, float3(0.72, 0.58, 0.56)), skin);
             fresh *= 1.0 + 0.22 * tornEdge * skin;
 
             // A pool dries from its edge in: as it ages, a darker, browner, matte ring forms
             // round its rim while the middle stays wet and glossy (the "coffee ring" of real
             // blood pools).
             float rimDry = saturate(s.z / max(_CFFluid.w * 0.6, 1.0)) * nearRim * wet * saturate(var);
-            fresh = lerp(fresh, fresh * float3(0.58, 0.5, 0.46), 0.75 * rimDry);
+            fresh = lerp(fresh, Browned(fresh, float3(0.58, 0.5, 0.46)), 0.75 * rimDry);
 
             float mottle = Fbm(wp * 5.0 + 3.7);
             float speck = smoothstep(0.72, 0.86, Fbm(wp * 30.0 + 11.3)) * (1.0 - fresh01);
@@ -609,7 +619,7 @@ Shader "Hidden/CarlFlow/Surface"
 
             // stains stay a dark red like the game's own blood marks, darker as they build up
             float sk = saturate(stain / _CFLook.z);
-            float3 dried = lerp(base * float3(0.75, 1.3, 1.0), base * float3(0.4, 0.7, 0.5), sk);
+            float3 dried = lerp(Browned(base, float3(0.75, 1.3, 1.0)), Browned(base, float3(0.4, 0.7, 0.5)), sk);
 
             // the rounded rim catches a little more light, like the edge of a real pool
             float rim = 1.0 - saturate(Disp(c, edge) / max(_CFDepth.x, 1e-6));

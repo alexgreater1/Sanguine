@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.5.6";
+    public const string Version = "0.5.7";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -197,7 +197,7 @@ internal static class Settings
         FlyingDroplets = c.Bind("Interaction", "FlyingDroplets", true, "Splashes and big drops landing throw real airborne droplets (the game's own), which fly and land. Off = they are placed straight on the floor.");
         // (Renamed from Interaction/CavityPooling, which older versions saved as true: that old
         // entry is now ignored, so the unfinished feature is off for everyone who updates.)
-        CavityPooling = c.Bind("Experimental", "CavityPoolingUnfinished", false, "UNFINISHED, leave off: the pool can float above the wound or show up in the wrong place. Chest and abdominal wounds facing up fill with blood, which spills over when full or pours out when the body is turned; shots clean through drain out the exit instead. Changes apply while the game is running.");
+        CavityPooling = c.Bind("Experimental", "CavityPoolingUnfinished", false, "Being tested (rebuilt in 0.5.7 on the game's own wound craters; overlapping craters are one hollow): wounds facing up fill with blood from their own bleeding, level inside the hollow and up to its rim; it spills over the rim when full and pours out when the body is turned. Changes apply while the game is running.");
         Footprints = c.Bind("Interaction", "Footprints", "Auto", "Bloody footprints after the player steps in blood, fading over a dozen or so steps. Auto = cat paw prints when CARL Silly Cat is installed, shoe prints otherwise. Paws / Shoes = always that. Off = none. Changes apply while the game is running.");
         CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
         SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");

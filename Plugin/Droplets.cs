@@ -54,7 +54,7 @@ internal static class Droplets
         if (own) return true;
         try
         {
-            if (FlowCore.OnGameDrop(position, velocity, volume, kind, source)) return false;
+            if (FlowCore.OnGameDrop(position, velocity, volume, kind, source, part)) return false;
         }
         catch { /* never disturb the game's own droplets */ }
         try

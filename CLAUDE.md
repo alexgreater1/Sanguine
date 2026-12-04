@@ -55,6 +55,8 @@ The game renders in GAMMA colour space.
   (RVAs from `BepInEx/dummy`, then scan GameAssembly.dll for `E8` calls to a method's RVA).
 - Player: `LabPlayer` (`Session.Player`, `mine` body with `Feet`, `StepGrounded`, `WalkVelocity`).
 - Other mods followed: CARL Blood Colors (`BloodColorsPlugin`: preset/custom/rainbow/opacity, read by reflection), CARL Silly Cat (`SillyCatPlugin`: paw prints).
+  Blood can be any colour, so browning shifts in the shaders go through `Browned(col, factor)` (full shift for red only;
+  white/grey/green blood just darkens), or its White preset gets green rims.
 
 ## In-game menu (Menu.cs)
 The game's menus are IMGUI (`LabHUD.OnGUI`). A postfix on `LabHUD.GoreTab(Rect body)` appends Sanguine's
@@ -76,7 +78,8 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
    `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
-   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `LabHUD.GoreTab` (the menu; plus the row widgets above).
+   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BodyBlood.Put` (wound pools; parameter
+   names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above).
    A hook whose method gained a by-ref game-struct parameter is refused (warning in the log), not a crash.
 4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
    Pelvis, Chest, Head, Injuries), `HitZone` (Region, Body, Blood = BloodContact: Touching,
@@ -121,15 +124,54 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    0.5.5's drops were invisible (log: up to 348 built): quads wound counter-clockwise from the camera, so
    culled. 0.5.6: clockwise order + Cull Off in the shader. Scan queue peaked at 29 in the 0.5.5 log (was 68).
    Owner confirmed drops show and likes them; 0.5.6 pushed public.
+9. 0.5.7: wound pools rebuilt on the game's craters (FlowCore.Cavities.cs; the old drip-guessed openings +
+   collider rays floated above wounds). `HumanoidTissue.Of(body).Craters` (blittable struct list, read via `_items`),
+   carried to the world by static `HumanoidTissue.FromRest60(HitZone, rest)` (zone = the HitZone whose `Index` ==
+   `Crater.Part`, else `Parts[Part]`; must land < 0.7 m from the part), depth from `DrawnAtRest60`/`RemovedAtRest`/
+   `GoneDepthAtRest(chain, rest)`, else 0.7 x radius. Holds up to the rim's lowest point (paraboloid bowl x CavitySize),
+   filled by the game's slow drips starting in it (Emit prefix), spills over the rim / pours out when turned.
+   Owner: shots go through and bodies bleed out the back (exits), so drips from the same body starting within
+   0.4 m of a crater holding blood well up into it (all while it fills, half once full). Owner then saw the pool
+   (a flat static disc; a blast left a big disc floating mid-cavity) and blood still passing through. Now:
+   overlapping craters share one pool (MergeWounds), level eases up, surface animated in CarlFlowBlob.shader
+   (now transparent, queue >= 2990: rings per captured drip via _CFRip0-3, Slosh() spring from the body's
+   acceleration -> _CFSlosh, ripples scaled by _CFRipple.x, radial edge fade, and with the depth texture
+   (also requested while a pool is visible: WoundPoolInView) a contact fade + hidden where nothing is within
+   _CFPool.x behind). Log of a later test: crater fields read fine (9-15 cm from their part, depths agree).
+   Footprints (same build): HLSL ?: evaluates both sides, so paws got the shoe tread stripes; tread removed,
+   prints solid (patches clip) and coloured like the pools, darkening on OxidiseTime (_PrintAge).
+   Drawn as a flat level lens (blob shader) on the crater axis, rim-wide, trimmed by the body's own depth.
+   Menu row "Pools in wounds (test)". DebugLog: first 6 craters (all depth readings, part fit) + "wound pools ..."
+   in the status line. Waiting for the owner's test (unknown: is the crater real geometry, so the depth trim
+   works; which depth reading is right; do upward wounds drip at all).
+   Owner's next test: pools show but float, cover only part of the opening and stay a small puddle (log: a pool reached
+   186 ml, but it was drawn one crater wide at that crater's first depth). Rebuilt on HOLLOWS: craters on a body within
+   (Ri+Rj)x1.4+1 cm are one hollow (GroupWounds); a 13x13 grid over it in rest space (curved round the part's centre,
+   Sag/Rho) asks `DrawnAtRest60` the cut depth at each point (SampleHollow, on change, 3 hollows per 0.5 s); posed each
+   frame via FromRest60 of the grid frame -> floor per point, rim = skin just outside the hollow, lowest point = spill
+   level; volume = columns between floor and level (Cap x CavitySize); surface = a mesh on the same grid (uv.x = wet),
+   shader measures the blood's depth under each pixel from the depth texture. Owner's test: blood spills, no pool seen
+   (log: cut 10.6 cm deep but rim only 1.1 cm above the floor, holds 7-15 ml: the Sag skin guess dropped the grid's
+   edges; 166 of 169 points cut = grid too small). Now the grid lies on the game's own skin model: each chain is a column
+   round an axis up rest Y (`AxisAt45(chain, rest)` = axis x,z at rest.y), skin radius per height/angle
+   `RestRadius47(chain, rest)` (angle = atan2(dz, dx)), cuts move the skin in toward the axis (`InwardRest1047`); grid =
+   angle x height round the biggest crater's chain, calibrated by that crater's distance from the axis (SkinScale);
+   posed by an affine map from 4 FromRest60 points; rim = spill level found by filling out from the lowest floor point
+   (SpillLevel) until it reaches the grid's edge; basin = points under it joined to the lowest; area per point = floor's
+   footprint seen from above; grid widens x1.5 (to 0.3 m half width) while the cut runs past its edge. Owner: pools show
+   now, but see-through and never full (log: chest hollow 561 ml, got 76 ml: game drips are ~0.05 ml; a lying body
+   bleeds mostly via `BodyBlood.Bleed -> BodyBlood.Put(p, n, surface, ml) -> LabEffects.Deposit`, no droplets). Now
+   `BodyBlood.Put` is hooked: near a hollow of the same body (`__instance.Body.Id`) that holds blood it fills it (half
+   over the rim once full); mesh uv.x = blood depth over the floor (m, < 0 outside), shader alpha = depth / 1.2 mm, so
+   the edge is sharp and the rest solid. Owner confirmed (pools fill and look right); 0.5.7 pushed public, the
+   feature still off by default as "Pools in wounds (test)". Game also has an anatomy model
+   (HumanoidTissue.anatCavC/anatCavS = cavity ellipsoids, anatPx voxel organs, OrganXRay) if hollows aren't enough.
 Next (owner's order, when they're back):
-- Cavity pooling (`CavityPoolingUnfinished`, FlowCore.Cavities.cs): owner wants it working now that the game's
-  wound deformation was overhauled (the old pool floated above wounds / showed in the wrong place).
 - Lag: owner found it is mostly there while the CARL that made the blood is still on the map; deleting him
   removes most of it, however much blood there is. So it's per-body work, not the fluid: suspects are
   ListBodies/RefreshPartPositions, pushers from body parts (GatherPushers), NoteBleeding/TrackDrop per game
   droplet (Emit prefix), wall smears (UpdateWallSmears), cavities, LungFroth body checks. Profile those first.
 - If floor blood still lags in big bursts: let BakeStep use more than 3 ms while tiles with blood are waiting.
 Game 0.10.64f (gore overhaul) needed no changes.
-Later: cavity pooling (setting `Experimental/CavityPoolingUnfinished`, off: pool floats above wounds).
 
 Every change is tested by the owner in game; describe what to look for and what the debug log line will show.

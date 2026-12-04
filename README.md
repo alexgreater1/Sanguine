@@ -20,7 +20,7 @@ drawn like the game's own settings:
   stains beside the fluid), *Blood style* (Realistic, Runny, Syrupy, Jelly, Never dries, Blood bath,
   Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
   *Splatter*, *Spatter* (how big and splashy drop splats and mist are), blood on walls and ceilings,
-  *Splashes*, *Footprints*.
+  *Splashes*, *Footprints*, *Pools in wounds (test)*.
 * **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Fluid droplets*
   (blood in the air drawn as the same fluid), *Droplet size*, *Reflections*,
   and a button that resets every Sanguine setting.
@@ -83,7 +83,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
 | `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools, also drawn taller) |
 | `BakeRaysPerFrame` | Physics queries per frame for scanning the floor under newly wetted spots (open floor is scanned coarse and filled in, so new spots go live within a frame or two) |
-| `CavityPooling`, `CavitySize` | Experimental, off by default: chest/abdominal wounds facing up fill with blood and spill over; how much they hold |
+| `CavityPoolingUnfinished`, `CavitySize` | Being tested, off by default: open wounds facing up fill with the body's own bleeding, standing level inside the hollow the game cut, up to its rim; they spill over the rim's lowest point when full and pour out when the body is turned. `CavitySize`: how much they hold (lower = they fill to the rim with less blood) |
 | `Footprints` | Bloody prints after the player steps in blood: Auto (cat paws with CARL Silly Cat, shoes otherwise), Paws, Shoes, Off |
 | `Reflections` | Mirror reflections of the surroundings in wet blood (screen-space; 0 = off) |
 | `FollowColorMod` | With CARL Blood Colors installed, the fluid takes the colour picked there (presets, Rainbow, custom), live |
@@ -136,7 +136,7 @@ menu writes to the same file.
 * **Menu:** the rows in Settings → Gore are the game's own widgets, drawn from a hook on its Gore tab.
 
 ## Not in this version yet
-Blood pooling inside wounds (`CavityPoolingUnfinished`, off).
+Blood pooling inside wounds is being tested: *Pools in wounds (test)* in the menu (`CavityPoolingUnfinished`, off by default).
 
 ## Troubleshooting
 Look in `BepInEx\LogOutput.log` for lines starting with `Sanguine`. If anything fails, Sanguine logs the reason,

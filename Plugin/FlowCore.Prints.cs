@@ -197,6 +197,7 @@ internal sealed partial class FlowCore
         printBlock ??= new MaterialPropertyBlock();
         printBlock.Clear();
         printBlock.SetVector(Id("_PrintInfo"), new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f));
+        printBlock.SetVector(Id("_PrintAge"), new Vector4(Time.timeSinceLevelLoad, 1f / Math.Max(1f, Settings.OxidiseTime()), 0f, 0f));
         mr.SetPropertyBlock(printBlock);
         go.SetActive(true);
         printsSinceLog++;

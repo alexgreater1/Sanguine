@@ -80,6 +80,7 @@ internal static class SanguineMenu
             Switch(hud, body, "Blood on ceilings", Settings.CeilingBlood, "Sticks, gathers into drops and drips down");
             Switch(hud, body, "Splashes", Settings.Splashes, "Hits into pools throw droplets out");
             Choice(hud, body, "Footprints", Settings.Footprints, PrintChoices, "Auto: cat paws with CARL Silly Cat, shoes otherwise");
+            Switch(hud, body, "Pools in wounds (test)", Settings.CavityPooling, "Wounds facing up fill with blood and spill over. Still being tested");
         }
 
         if (hud.FoldRow(body, "Sanguine: look", lookOpen)) lookOpen = !lookOpen;
