@@ -21,6 +21,7 @@ internal sealed class Tile
     public int BakeRow;
     public bool Ready;
     public float LastWet;
+    public int PushQuietUntil;                         // frame: nothing movable was over it, look again then
     public float MaxDepth;                             // deepest liquid in the tile at the last stats read
     public readonly int BornFrame = Time.frameCount;   // a GPU read asked for before this saw the slot's old tile
     public TileView View;
@@ -92,7 +93,7 @@ internal sealed partial class FlowCore
     private int R, A, T;                // tile res, atlas size, tiles per row
     private float S, cell, invA;
     private Material simMat, surfMat, blobMat;
-    private RenderTexture sCur, sNext, fCur, fNext, bedRT, statsRT, showRT, wCur, wNext, coverRT, frCur, frNext, drCur, drNext, skCur, skNext;
+    private RenderTexture sCur, sNext, fCur, fNext, bedRT, statsRT, showRT, wCur, wNext, coverRT, frCur, frNext, drCur, drNext, skCur, skNext, traceRT;
     private bool skinOn;                                // clot skin pass runs (ClotSkin > 0)
     private Texture2D coverCpu;
     private float[] coverage;                           // deepest liquid per 1/16-tile block, read back from the GPU
@@ -129,7 +130,7 @@ internal sealed partial class FlowCore
     private readonly List<Vector4> splatA = new();
     private readonly List<Vector4> splatB = new();     // (tile index, froth, segment end px x, y)
     private bool frothActive;                           // any froth spilled yet (runs the froth pass)
-    private const int PassFroth = 7, PassCover = 8, PassDrain = 9, PassSkin = 10;   // sim shader pass order
+    private const int PassFroth = 7, PassCover = 8, PassDrain = 9, PassSkin = 10, PassTrace = 11;   // sim shader pass order
     private bool simMeshDirty = true, nbrDirty = true;
     private int bakeMask;
 
@@ -250,6 +251,20 @@ internal sealed partial class FlowCore
                 else dropMat = new Material(dropShader) { hideFlags = HideFlags.HideAndDontSave };
             }
             catch (Exception e) { Plugin.L.LogWarning($"Sanguine: flying drops keep the game's look (shader did not load): {e.Message}"); }
+            try
+            {
+                var mopShader = NativeLoad.LoadShader(bundle, "CarlFlowMop", "Hidden/CarlFlow/Mop");
+                if (mopShader == null || !mopShader.isSupported) Plugin.L.LogWarning("Sanguine: mop shader missing or unsupported (no mop)");
+                else mopMat = new Material(mopShader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            catch (Exception e) { Plugin.L.LogWarning($"Sanguine: no mop (shader did not load): {e.Message}"); }
+            try
+            {
+                var ghostShader = NativeLoad.LoadShader(bundle, "CarlFlowGhost", "Hidden/CarlFlow/Ghost");
+                if (ghostShader == null || !ghostShader.isSupported) Plugin.L.LogWarning("Sanguine: ghost shader missing or unsupported (luminol only on live tiles)");
+                else ghostMat = new Material(ghostShader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            catch (Exception e) { Plugin.L.LogWarning($"Sanguine: luminol only on live tiles (ghost shader did not load): {e.Message}"); }
             bundle.Unload(false);
 
             R = Pow2(Math.Clamp(Settings.TileRes.Value, 32, 256));
@@ -277,6 +292,8 @@ internal sealed partial class FlowCore
             skNext = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowSkinB");
             drCur = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainA");   // blood gone over edges
             drNext = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowDrainB");
+            // most blood each cell ever held (mm), for luminol (FlowCore.Luminol.cs); max-blended, one target
+            traceRT = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowTrace");
             int coverSize = T * CoverBlocks;
             coverRT = MakeRT(coverSize, coverSize, RenderTextureFormat.ARGBFloat, FilterMode.Point, "CarlFlowCover");
             coverCpu = MakeTex(coverSize, coverSize, TextureFormat.RGBAFloat);
@@ -443,13 +460,25 @@ internal sealed partial class FlowCore
             ClearAllBloodQueues();
             return;
         }
-        if (fx.Pointer != lastFx) { ClearAll(); lastFx = fx.Pointer; ComputeBakeMask(); DrawAfterGameBlood(); ResetGameMarks(); }
+        if (fx.Pointer != lastFx) { ClearAll(); lastFx = fx.Pointer; tilesPlayer = IntPtr.Zero; ComputeBakeMask(); DrawAfterGameBlood(); ResetGameMarks(); }
         FollowGameBloodMask(fx);
-        if (clearRequested) { clearRequested = false; ClearAll(); }
+        if (clearRequested)
+        {
+            clearRequested = false;
+            // the clear-blood key keeps the tiles (luminol still finds the blood); a clear with a
+            // different player than the tiles were made under (a level the game loaded without a new
+            // LabEffects) clears all. (SceneManager's scene name/handle are stripped in this game.)
+            bool same = player != null && !player.WasCollected && player.Pointer == tilesPlayer;
+            if (same) ClearBlood(); else { ClearAll(); tilesPlayer = IntPtr.Zero; }
+        }
+        if (tilesPlayer == IntPtr.Zero && player != null && !player.WasCollected) tilesPlayer = player.Pointer;
 
+        PerfBegin();
         if (Settings.HideGamePools.Value) SetGamePoolsHidden(fx, true);
         UpdateGameMarks(fx);                                  // "all blood is fluid": the game's own stains hidden
+        Lap(Sec.Marks);
         StepFlights(Time.deltaTime);                          // droplets hitting walls become wall deposits
+        Lap(Sec.Flights);
 
         bool froth = frothSources.Count > 0 && Settings.LungFroth.Value > 0f;
         for (int i = 0; i < deposits.Count; i++)
@@ -463,37 +492,56 @@ internal sealed partial class FlowCore
             Spatter(at, d.w, f);
         }
         splatOx = 0f;
+        Lap(Sec.Deposits);
         ProcessAllBlood();                                    // mist, body smears, others' footprints
+        Lap(Sec.AllBlood);
         bool needBodies = Settings.LungFroth.Value > 0f || Settings.CavityPooling.Value || Settings.HideGamePools.Value || Settings.MouthBlood.Value > 0f;
         if (needBodies) { ListBodies(Time.time); RefreshPartPositions(Time.time); }
+        Lap(Sec.Bodies);
         GatherPushers(Time.deltaTime);
+        Lap(Sec.Pushers);
         ProcessBulletHits();
+        Lap(Sec.Bullets);
         UpdateWallSmears(Time.deltaTime, Time.time);
+        Lap(Sec.WallSmears);
         UpdateFootprints(Time.time);
+        Lap(Sec.Footprints);
+        UpdateMop(Time.deltaTime, Time.time);                 // the player's mop
+        UpdateLuminol(Time.time);                             // and luminol spray
+        Lap(Sec.Mop);
         UpdateCavities(Time.deltaTime);
+        UpdateBasins(Time.deltaTime);
+        Lap(Sec.Cavities);
         UpdateMouthBlood(Time.deltaTime, Time.time);          // coughing / vomiting blood
         ClearDeposits();
+        Lap(Sec.Mouths);
 
         BakeStep();
+        Lap(Sec.Bake);
         Simulate();
+        Lap(Sec.Sim);
         UpdateDrops(fx);
+        Lap(Sec.Drops);
         ProcessDrains();
         ProcessCeilingDrips();
+        Lap(Sec.Drains);
+        PerfEnd(Time.unscaledDeltaTime);
 
         if (Settings.DebugLog.Value && (logTimer += Time.unscaledDeltaTime) > 5f)
         {
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {MopStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
-            pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0;
+            pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0; pushLooksSinceLog = pushCollidersSinceLog = pushMovableSinceLog = 0; pushFramesSinceLog = 0;
             ResetWoundCounters();
             ResetMouthCounters();
-            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingDripsSinceLog = 0;
+            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = fallSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingDripsSinceLog = 0;
             drippedMlSinceLog = 0f;
             Droplets.Launched = 0;
+            dripsNotFollowed = 0;
             stepsSinceLog = 0;
         }
     }
@@ -650,6 +698,7 @@ internal sealed partial class FlowCore
         list.Add(t);
         bakeQueue.Add(t);
         clearOps.Add(idx);
+        GhostRevive(t);
         ResetDrains(idx);
         for (int d = 0; d < 4; d++)
         {
@@ -674,6 +723,7 @@ internal sealed partial class FlowCore
 
     private void Release(Tile t)
     {
+        MakeGhost(t);                                         // luminol keeps its trace (FlowCore.Ghosts.cs)
         if (t.IsWall)
         {
             if (t.Plane != null && wallTiles.TryGetValue((t.Plane.Id, t.Ix, t.Iz), out var w) && w == t)
@@ -714,6 +764,9 @@ internal sealed partial class FlowCore
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
+        ClearBasins();
+        ClearLuminol();
+        ClearGhosts();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         bakeQueue.Clear();
         clearOps.Clear();
@@ -730,12 +783,55 @@ internal sealed partial class FlowCore
         acc = 0;
     }
 
+    // The game's clear-blood key (BloodPools.Clear): only the blood goes. The scanned tiles stay, and
+    // with them the luminol trace (traceRT) of every stain they held, so luminol still finds blood
+    // that was "cleaned up" (owner's idea). A new level still clears everything (ClearAll).
+    private void ClearBlood()
+    {
+        if (slots == null) return;
+        foreach (var t in slots)
+        {
+            if (t == null) continue;
+            t.Pending.Clear();
+            t.MaxDepth = 0f;
+        }
+        drains.Clear();
+        flights.Clear();
+        launched.Clear();
+        mouths.Clear();
+        limbs.Clear();
+        ceilingDrips.Clear();
+        if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
+        ClearPrints();
+        ClearBasins();
+        if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
+        splatA.Clear();
+        splatB.Clear();
+        frothActive = oxActive = false;
+        readEpoch++;                                          // GPU reads still on their way show the old blood
+        ClearDeposits();
+        var prev = RenderTexture.active;
+        try
+        {
+            foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
+            {
+                RenderTexture.active = rt;
+                GL.Clear(false, true, Color.clear);
+            }
+        }
+        finally { RenderTexture.active = prev; }
+        acc = 0;
+        clearedKeepingTiles++;
+    }
+    private int clearedKeepingTiles;
+    private IntPtr tilesPlayer;                          // the player the tiles were scanned under
+
     private void ClearTextures()
     {
         var prev = RenderTexture.active;
         try
         {
-            foreach (var rt in new[] { sCur, sNext, fCur, fNext, bedRT, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
+            foreach (var rt in new[] { sCur, sNext, fCur, fNext, bedRT, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext, traceRT })
             {
                 RenderTexture.active = rt;
                 GL.Clear(false, true, Color.clear);
@@ -821,6 +917,10 @@ internal sealed partial class FlowCore
             }
             mainMl -= each * fingers;
         }
+        // a drop that fell from high up bursts where it lands instead of just pooling
+        float impact = ImpactAt(p);
+        if (impact > 0f)
+            mainMl -= FallSplash(p, mainMl, impact, Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(mainMl), froth);
         Route(p, mainMl, froth);
 
         // Big drops landing throw a crown of fine droplets that fly out and land around them,
@@ -858,9 +958,77 @@ internal sealed partial class FlowCore
         }
     }
 
-    // `sigma`: the landing radius (m) when it is known (the game's own splat size); 0 = from ml
-    private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f)
+    private int fallSplashesSinceLog;
+
+    // A drop that falls from high up (or lands fast) doesn't just pool: it bursts into a stain with
+    // short spines round its rim and satellite specks thrown out around it, wider the harder it hits
+    // (from about 2 m/s, a 20 cm fall; full at 5 m/s, about 1.3 m). `impact`: its speed (ImpactAt),
+    // `landR`: the stain's radius. Returns the blood it used, to be taken from the drop itself.
+    private float FallSplash(Vector3 p, float ml, float impact, float landR, float froth)
     {
+        float vary = Math.Clamp(Settings.SplatterVariation.Value, 0f, 2f);
+        float k = Math.Clamp((impact - 2f) / 3f, 0f, 1.5f) * (1f - 0.6f * Settings.Jelly);
+        if (k <= 0.02f || vary <= 0f || !(ml > 0f) || float.IsNaN(k)) return 0f;
+        float boost = (0.5f + 0.5f * vary) * MathF.Sqrt(Math.Max(0.25f, SpatterBoost));
+        landR = Math.Clamp(landR, cell, 0.05f);
+        float used = 0f;
+
+        // spines: short streaks out from the rim
+        int spines = (int)MathF.Round((3f + 5f * (float)rng.NextDouble()) * Math.Min(k, 1f) * boost);
+        if (spines > 0)
+        {
+            float spineMl = ml * Math.Min(0.2f / spines, 0.03f * (0.5f + k));
+            float a0 = (float)(rng.NextDouble() * Math.PI * 2);
+            for (int i = 0; i < spines; i++)
+            {
+                float a = a0 + i * MathF.PI * 2f / spines + Gauss() * 0.35f;
+                var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                float len = landR * (0.5f + 1.3f * k) * (0.5f + 0.9f * (float)rng.NextDouble());
+                SmearLine(p + dir * (landR * 0.6f), p + dir * (landR * 0.6f + len), spineMl);
+                used += spineMl;
+            }
+        }
+
+        // satellites: fine specks thrown out around it, most close in, a few far
+        int sats = Math.Clamp((int)((3f + 9f * k) * boost * (0.6f + 0.8f * (float)rng.NextDouble())), 0, 24);
+        if (sats > 0)
+        {
+            float satMl = ml * Math.Min(0.35f, 0.12f + 0.15f * k);
+            float fine = Math.Clamp(landR * 0.18f, cell * 0.45f, 0.006f);
+            Span<float> w = stackalloc float[24];
+            float wsum = 0f;
+            for (int i = 0; i < sats; i++) { float r = (float)rng.NextDouble(); w[i] = 0.1f + r * r; wsum += w[i]; }
+            for (int i = 0; i < sats; i++)
+            {
+                float a = (float)(rng.NextDouble() * Math.PI * 2);
+                float far = (float)rng.NextDouble();
+                float dist = landR * (1.6f + (3f + 6f * k) * far * far);
+                var q = new Vector3(p.x + MathF.Cos(a) * dist, p.y, p.z + MathF.Sin(a) * dist);
+                Route(q, satMl * w[i] / wsum, froth, fine * (0.6f + 0.8f * (float)rng.NextDouble()));
+            }
+            used += satMl;
+        }
+
+        // a hard hit throws a few fine droplets back up; they land a little further out
+        if (k > 0.5f)
+        {
+            int up = 1 + rng.Next(3);
+            for (int i = 0; i < up && FlyBudget(); i++)
+            {
+                float a = (float)(rng.NextDouble() * Math.PI * 2);
+                var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                var v0 = dir * (impact * (0.08f + 0.12f * (float)rng.NextDouble())) + Vector3.up * (impact * (0.1f + 0.12f * (float)rng.NextDouble()));
+                Droplets.Launch(p + dir * landR + Vector3.up * 0.004f, v0, 0.0005f + 0.0008f * (float)rng.NextDouble(), BloodDroplets.Kind.Spray);
+            }
+        }
+        fallSplashesSinceLog++;
+        return Math.Min(used, ml * 0.6f);
+    }
+
+    // `sigma`: the landing radius (m) when it is known (the game's own splat size); 0 = from ml
+    private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f, bool basinOk = true)
+    {
+        if (basinOk && BasinTake(p, ml)) return;               // into a tub or sink: it fills (FlowCore.Basins.cs)
         var t = FindTile(p) ?? CreateTile(Cell(p.x), Cell(p.z), p.y);
         if (t == null) return;
         t.LastWet = Time.time;
@@ -958,7 +1126,7 @@ internal sealed partial class FlowCore
     private const double BakeMsPerFrame = 3.0;
     private readonly System.Diagnostics.Stopwatch bakeWatch = new();
     private int bakeTilesDone, bakeBlocksFilled, bakeBlocksScanned, bakeQueries, bakeWaitMax;
-    private double bakeMsMax;
+    private double bakeMsMax, bakeMsNow = BakeMsPerFrame;
     private bool boxBroken;
 
     private int LatticeCell(int j) => Math.Min(j * BakeBlock, R - 1);
@@ -970,8 +1138,12 @@ internal sealed partial class FlowCore
         if (bakeQueue.Count > bakeWaitMax) bakeWaitMax = bakeQueue.Count;
         bakeWatch.Restart();
         int budget = Math.Max(R, Settings.BakeRaysPerFrame.Value);
+        // only tiles made ahead (no blood waiting on any): a third of the time (0.6.1)
+        bool waiting = false;
+        for (int i = 0; i < bakeQueue.Count && !waiting; i++) waiting = bakeQueue[i].Pending.Count > 0;
+        bakeMsNow = waiting ? BakeMsPerFrame : BakeMsPerFrame / 3.0;
         while (budget > 0 && bakeQueue.Count > 0 && bedOps.Count < MaxBedOps
-               && bakeWatch.Elapsed.TotalMilliseconds < BakeMsPerFrame)
+               && bakeWatch.Elapsed.TotalMilliseconds < bakeMsNow)
         {
             // tiles that blood is waiting on go first; ones made ahead (next to a splat) after
             int pick = 0;
@@ -995,7 +1167,7 @@ internal sealed partial class FlowCore
         int nb = (R + BakeBlock - 1) / BakeBlock, side = nb + 1, lattice = side * side;
         while (t.BakeRow < lattice)
         {
-            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= BakeMsPerFrame) return false;
+            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= bakeMsNow) return false;
             int j = t.BakeRow++;
             int x = LatticeCell(j % side), z = LatticeCell(j / side);
             int q = t.IsWall ? ScanWallCell(t, x, z) : ScanCell(t, x, z);
@@ -1004,7 +1176,7 @@ internal sealed partial class FlowCore
         }
         while (t.BakeRow < lattice + nb * nb)
         {
-            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= BakeMsPerFrame) return false;
+            if (budget <= 0 || bakeWatch.Elapsed.TotalMilliseconds >= bakeMsNow) return false;
             int b = t.BakeRow++ - lattice;
             int q = t.IsWall ? BakeWallBlock(t, b % nb, b / nb) : BakeFloorBlock(t, b % nb, b / nb);
             budget -= q;
@@ -1317,7 +1489,7 @@ internal sealed partial class FlowCore
         if (ColorModLink.TryGetColor(bloodColor, out var picked)) bloodColor = picked;   // CARL Blood Colors
         Shader.SetGlobalVector(Id("_CFColor"), bloodColor);
         float refl = Math.Clamp(Settings.Reflections.Value, 0f, 1f);
-        Shader.SetGlobalVector(Id("_CFReflect"), new Vector4(refl, DepthTextureFor((refl > 0f && WetPoolInView()) || WoundPoolInView()) ? 1f : 0f, 0, 0));
+        Shader.SetGlobalVector(Id("_CFReflect"), new Vector4(refl, DepthTextureFor((refl > 0f && WetPoolInView()) || WoundPoolInView() || BasinInView()) ? 1f : 0f, 0, 0));
         // jelly barely ripples and keeps smooth, rounded outlines
         Shader.SetGlobalVector(Id("_CFRipple"), new Vector4(Math.Clamp(Settings.Ripples.Value, 0f, 3f) * (1f - 0.8f * jelly),
             Math.Clamp(Settings.EdgeDetail.Value, 0f, 2f) * (1f - 0.6f * jelly), 0, 0));
@@ -1465,12 +1637,15 @@ internal sealed partial class FlowCore
         float skinK = Math.Clamp(Settings.ClotSkin.Value, 0f, 2f);
         skinOn = skinK > 0f;
         Shader.SetGlobalVector(Id("_CFSkinP"), new Vector4(clot * 0.12f, clot * 0.17f, skinK, 0));
+        // serum ring round old pools: from a full clot, fully out at 2.5 clots
+        Shader.SetGlobalVector(Id("_CFSerum"), new Vector4(Math.Clamp(Settings.SerumSeparation.Value, 0f, 2f), clot, clot * 1.5f, 0));
 
         // new tiles: wipe their region, then copy in the scanned floor
         foreach (int idx in clearOps)
-            foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext })
+            foreach (var rt in new[] { sCur, sNext, fCur, fNext, showRT, wCur, wNext, frCur, frNext, drCur, drNext, skCur, skNext, traceRT })
                 DrawPass(rt, 3, idx);
         clearOps.Clear();
+        RunGhostRestores();                                   // tiles made where a ghost lay take its trace back
         foreach (var (bt, tex) in bedOps)
         {
             if (slots[bt.Index] != bt) continue;                       // released again since its scan
@@ -1560,7 +1735,9 @@ internal sealed partial class FlowCore
         {
             Shader.SetGlobalTexture(Id("_CFState"), sCur);
             DrawQuads(showRT, 5, FullRect, simRects);
+            if (steps > 0) DrawQuads(traceRT, PassTrace, FullRect, simRects);   // luminol's memory of every stain
         }
+        Shader.SetGlobalTexture(Id("_CFTraceTex"), traceRT);
         Shader.SetGlobalTexture(Id("_CFShowTex"), showRT);
         Shader.SetGlobalTexture(Id("_CFWaveTex"), wCur);
         Shader.SetGlobalTexture(Id("_CFFrothTex"), frCur);
@@ -1606,16 +1783,38 @@ internal sealed partial class FlowCore
     }
 
     private readonly List<Pusher> pushers = new();
-    private Dictionary<IntPtr, Vector3> prevPos = new(), nextPos = new();
+    // where each movable collider was when last looked at, and when (0.6.1: kept across frames, so a
+    // tile can be looked at every few frames while what is on it lies still)
+    private struct Seen { public Vector3 C; public Vector2 Contact; public float T; public bool HasContact; }
+    private readonly Dictionary<IntPtr, Seen> seenAt = new();
     private readonly Dictionary<IntPtr, float> splashReadyAt = new();
-    private readonly HashSet<IntPtr> seenCols = new();
+    private readonly HashSet<IntPtr> seenCols = new(), movingCols = new();
+    // what each collider is (0.6.0: asked once, not every frame): 0 scenery, 1 moves (rigidbody), 2 the player
+    private readonly Dictionary<IntPtr, byte> colKind = new();
+    private float colKindClearAt;
+    private Il2CppReferenceArray<Collider> overlapBuf;
+    private bool overlapNonAllocBroken, overlapRawChecked, overlapRawOk;
     private bool pushBroken;
     private int pushersSinceLog, splashesSinceLog, smearDropsSinceLog;
+    private long pushLooksSinceLog, pushCollidersSinceLog, pushMovableSinceLog;
+    private int pushFramesSinceLog;
+    private static readonly List<IntPtr> staleKeys = new();
 
     // blood a collider has picked up, and its streak lines (offsets across its footprint, -1..1)
     private struct Carry { public float Ml, O0, O1, O2, O3; public int Lines; }
     private readonly Dictionary<IntPtr, Carry> carry = new();
-    private Dictionary<IntPtr, Vector2> prevContact = new(), nextContact = new();
+
+    // element i of an il2cpp object array, read straight from its memory (header: klass, monitor,
+    // bounds, length = 4 pointers on 64-bit; checked once against the indexer before it is used)
+    private static IntPtr RawElement(Il2CppReferenceArray<Collider> a, int i)
+        => System.Runtime.InteropServices.Marshal.ReadIntPtr(a.Pointer, IntPtr.Size * 4 + i * IntPtr.Size);
+
+    private string PushStatus()
+    {
+        int f = Math.Max(1, pushFramesSinceLog);
+        return $"pusher checks a frame: {pushLooksSinceLog / (float)f:0.#} tiles, {pushCollidersSinceLog / (float)f:0} colliders " +
+               $"({pushMovableSinceLog / (float)f:0.#} movable), colliders known {colKind.Count}";
+    }
 
     private void GatherPushers(float dt)
     {
@@ -1629,37 +1828,105 @@ internal sealed partial class FlowCore
         try
         {
             seenCols.Clear();
-            nextPos.Clear();
-            nextContact.Clear();
+            movingCols.Clear();
             float now = Time.time;
+            int frame = Time.frameCount;
             int playerLayer = BloodDroplets.PlayerLayer;
             int mask = ~(1 << 2);                                   // everything but Ignore Raycast
+            if (now > colKindClearAt || colKind.Count > 8192)
+            {
+                colKind.Clear();
+                colKindClearAt = now + 10f;
+                staleKeys.Clear();
+                foreach (var kv in seenAt) if (now - kv.Value.T > 2f) staleKeys.Add(kv.Key);
+                foreach (var k in staleKeys) seenAt.Remove(k);
+            }
+            overlapBuf ??= new Il2CppReferenceArray<Collider>(256);
+            pushFramesSinceLog++;
 
             foreach (var t in slots)
             {
                 if (t == null || !t.Ready || t.IsWall || now - t.LastWet > 120f) continue;
+                if (frame < t.PushQuietUntil) continue;            // nothing moving over it lately: not every frame
                 var center = new Vector3(t.X0 + S * 0.5f, t.BaseY + 0.25f, t.Z0 + S * 0.5f);
                 var half = new Vector3(S * 0.5f + 0.3f, 0.45f, S * 0.5f + 0.3f);
-                var cols = Physics.OverlapBox(center, half, Quaternion.identity, mask, QueryTriggerInteraction.Ignore);
-                if (cols == null) continue;
-
-                for (int i = 0; i < cols.Length; i++)
+                Il2CppReferenceArray<Collider> cols;
+                int found;
+                bool raw = false;
+                if (!overlapNonAllocBroken)
                 {
-                    var col = cols[i];
-                    if (col == null) continue;
-                    IntPtr key = col.Pointer;
-                    if (!seenCols.Add(key)) continue;
+                    try
+                    {
+                        found = Physics.OverlapBoxNonAlloc(center, half, overlapBuf, Quaternion.identity, mask, QueryTriggerInteraction.Ignore);
+                        cols = overlapBuf;
+                    }
+                    catch (Exception e)
+                    {
+                        overlapNonAllocBroken = true;
+                        Plugin.L.LogWarning($"Sanguine: falling back to allocating overlap queries: {e.Message}");
+                        continue;
+                    }
+                    // the colliders' addresses straight from the array (0.6.1): scenery, most of what a
+                    // box finds, never gets a managed wrapper made for it. Checked once against the indexer.
+                    if (!overlapRawChecked && found > 0)
+                    {
+                        overlapRawChecked = true;
+                        var c0 = cols[0];
+                        overlapRawOk = c0 != null && RawElement(cols, 0) == c0.Pointer;
+                        if (!overlapRawOk) Plugin.L.LogInfo("Sanguine: overlap results read through wrappers (array layout differs)");
+                    }
+                    raw = overlapRawOk;
+                }
+                else
+                {
+                    cols = Physics.OverlapBox(center, half, Quaternion.identity, mask, QueryTriggerInteraction.Ignore);
+                    found = cols != null ? cols.Length : 0;
+                }
+                if (cols == null) continue;
+                pushLooksSinceLog++;
+                pushCollidersSinceLog += found;
 
-                    var rb = col.attachedRigidbody;
-                    bool isPlayer = playerLayer > 0 && col.gameObject.layer == playerLayer;
-                    if (rb == null && !isPlayer) continue;          // static scenery
+                bool moving = false;
+                for (int i = 0; i < found; i++)
+                {
+                    IntPtr key;
+                    Collider col = null;
+                    if (raw) key = RawElement(cols, i);
+                    else
+                    {
+                        col = cols[i];
+                        key = col != null ? col.Pointer : IntPtr.Zero;
+                    }
+                    if (key == IntPtr.Zero) continue;
+                    if (!colKind.TryGetValue(key, out byte kind))
+                    {
+                        col ??= new Collider(key);
+                        bool pl = playerLayer > 0 && col.gameObject.layer == playerLayer;
+                        kind = pl ? (byte)2 : col.attachedRigidbody != null ? (byte)1 : (byte)0;
+                        colKind[key] = kind;
+                    }
+                    if (kind == 0) continue;                        // static scenery
+                    if (!seenCols.Add(key))
+                    {
+                        if (movingCols.Contains(key)) moving = true;
+                        continue;
+                    }
+                    pushMovableSinceLog++;
+                    col ??= new Collider(key);
+                    bool isPlayer = kind == 2;
 
                     var bb = col.bounds;
                     Vector3 c = bb.center;
-                    nextPos[key] = c;
-                    if (!prevPos.TryGetValue(key, out var prev)) continue;
-                    Vector3 vel = (c - prev) / dt;
-                    if (vel.sqrMagnitude > 900f) continue;          // teleported, not moved
+                    bool known = seenAt.TryGetValue(key, out var was) && now - was.T < 0.25f && now - was.T > 1e-5f;
+                    var rec = new Seen { C = c, T = now };
+                    float dtc = known ? now - was.T : dt;
+                    Vector3 vel = known ? (c - was.C) / dtc : Vector3.zero;
+                    // still: lying where it was (a body at rest, a prop on the floor). A tile with only
+                    // still things on it is looked at again in a few frames, like an empty one.
+                    bool still = known && vel.x * vel.x + vel.z * vel.z < 0.0009f && Math.Abs(vel.y) < 0.05f;
+                    if (!still) { moving = true; movingCols.Add(key); }
+                    seenAt[key] = rec;
+                    if (!known || vel.sqrMagnitude > 900f) continue; // first look, or teleported
 
                     // the floor under it, from the scanned floor of the tile it is over
                     var tile = TileOver(c, t);
@@ -1667,19 +1934,24 @@ internal sealed partial class FlowCore
                     if (fy > Wall - 1f || fy < Void + 1f) continue;
                     if (bb.min.y > fy + 0.05f) continue;            // not touching the floor
 
+                    float speed = MathF.Sqrt(vel.x * vel.x + vel.z * vel.z);
+                    float press = Math.Clamp(-vel.y / 1.5f, 0f, 1f);
                     Vector3 cp = new Vector3(c.x, fy, c.z);
-                    try { cp = col.ClosestPoint(cp); } catch { /* non-convex collider: use the centre */ }
+                    // where exactly it touches only matters while it moves (a body lying still in a
+                    // pool only soaks blood up, for which its centre will do)
+                    if (speed > 0.04f || press > 0.05f)
+                        try { cp = col.ClosestPoint(cp); } catch { /* non-convex collider: use the centre */ }
 
                     var ext = bb.extents;
                     float radius = Math.Clamp(Math.Min(ext.x, ext.z) * 1.1f, 0.025f, 0.3f);
-                    float speed = MathF.Sqrt(vel.x * vel.x + vel.z * vel.z);
-                    float press = Math.Clamp(-vel.y / 1.5f, 0f, 1f);
 
-                    // where it touched last frame: the push sweeps the whole path in between
+                    // where it touched when last looked at: the push sweeps the whole path in between
                     var here = new Vector2(cp.x, cp.z);
                     var before = here;
-                    if (prevContact.TryGetValue(key, out var pc) && (pc - here).sqrMagnitude < 1f) before = pc;
-                    nextContact[key] = here;
+                    if (was.HasContact && (was.Contact - here).sqrMagnitude < 1f) before = was.Contact;
+                    rec.Contact = here;
+                    rec.HasContact = true;
+                    seenAt[key] = rec;
 
                     if (strength > 0f && (speed > 0.04f || press > 0.05f))
                         pushers.Add(new Pusher
@@ -1716,7 +1988,7 @@ internal sealed partial class FlowCore
                         float cap = 10f * Math.Clamp(radius / 0.1f, 0.3f, 2f) * (isPlayer ? 2f : 1f);
                         float runOut = isPlayer ? 1.5f : 0.45f;            // metres to give most of it back
                         if (wetHere > 0.0002f)
-                            cs.Ml = Math.Min(cap, cs.Ml + (0.4f + speed) * 1.8f * carryK * dt * (isPlayer ? 2f : 1f));
+                            cs.Ml = Math.Min(cap, cs.Ml + (0.4f + speed) * 1.8f * carryK * dtc * (isPlayer ? 2f : 1f));
                         float moved = (here - before).magnitude;
                         if (speed > 0.12f && moved > 0.002f && cs.Ml > 0.005f)
                         {
@@ -1733,13 +2005,15 @@ internal sealed partial class FlowCore
                             cs.Ml -= give;
                             smearDropsSinceLog += cs.Lines;
                         }
-                        cs.Ml *= MathF.Exp(-dt / 20f);                // wipes off / dries over time
+                        cs.Ml *= MathF.Exp(-dtc / 20f);               // wipes off / dries over time
                         carry[key] = cs;
                     }
                 }
+                // nothing moving over it (empty, or only things lying still): look again in 3-5
+                // frames (spread so tiles take turns)
+                if (!moving) t.PushQuietUntil = frame + 3 + (t.Index % 3);
             }
-            (prevPos, nextPos) = (nextPos, prevPos);
-            (prevContact, nextContact) = (nextContact, prevContact);
+            if (seenAt.Count > 4096) seenAt.Clear();
             if (splashReadyAt.Count > 512) splashReadyAt.Clear();
             if (carry.Count > 1024) carry.Clear();
             if (frothK > 0f) RefreshFrothSources(now);
@@ -1780,7 +2054,7 @@ internal sealed partial class FlowCore
     private int frothDropsSinceLog;
 
     // every body in the scene, listed once a second (froth and cavities use it)
-    private bool bodiesBroken;
+    private bool bodiesBroken, findByTypeBroken;
     private void ListBodies(float now)
     {
         if (bodiesBroken || now - bodiesListedAt < 1f) return;
@@ -1788,7 +2062,19 @@ internal sealed partial class FlowCore
         try
         {
             bodies.Clear();
-            var all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<RagdollBody>());
+            // the scene's active bodies only, unsorted (0.6.0; FindObjectsOfTypeAll also scans every
+            // loaded asset, a hitch once a second); the old way if this game build lacks it
+            Il2CppReferenceArray<Object> all = null;
+            if (!findByTypeBroken)
+            {
+                try { all = Object.FindObjectsByType(Il2CppType.Of<RagdollBody>(), FindObjectsInactive.Exclude, FindObjectsSortMode.None); }
+                catch (Exception e)
+                {
+                    findByTypeBroken = true;
+                    Plugin.L.LogWarning($"Sanguine: listing bodies the slow way: {e.Message}");
+                }
+            }
+            if (findByTypeBroken) all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<RagdollBody>());
             if (all != null)
                 for (int i = 0; i < all.Length; i++)
                 {
@@ -2266,6 +2552,7 @@ internal sealed partial class FlowCore
     private void UseCoverage(float[] raw, int askedFrame, bool flip)
     {
         int size = T * CoverBlocks, n = size * size;
+        coverageAskedFrame = askedFrame;                       // (the mop's tally of what it took is older than this)
         coverage ??= new float[n];
         drainNow ??= new float[n];
         drainCell ??= new float[n];

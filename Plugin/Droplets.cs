@@ -52,6 +52,17 @@ internal static class Droplets
         BloodDroplets.Kind kind, int source, float life, float ahead, float sat, short tag, sbyte part)
     {
         if (own) return true;
+        if (!Settings.DebugLog.Value) return EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool r = EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
+        FlowCore.EmitHookTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        FlowCore.EmitHookCalls++;
+        return r;
+    }
+
+    private static bool EmitPrefixInner(Vector3 position, Vector3 velocity, float diameter, float volume,
+        BloodDroplets.Kind kind, int source, float life, float ahead, float sat, short tag, sbyte part)
+    {
         try
         {
             if (FlowCore.OnGameDrop(position, velocity, volume, kind, source, part)) return false;

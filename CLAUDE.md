@@ -218,17 +218,148 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    wall blood on invisible barrier colliders. Now every Sanguine ray mask (bakeMask, SurfacesMask, droplet
    flights) is ANDed with the game's own `BloodDroplets.mask` (GameBloodMask, logged with the skipped layer
    names); DebugLog logs the first 8 droplet wall hits (collider name, layer) and the first 6 drips off edges
-   from >0.3 m up. If it still happens, those lines name the collider. Owner confirmed: fixed.
+   from >0.3 m up. If it still happens, those lines name the collider. Owner confirmed: fixed (log: game blood
+   mask 0x00006101 skips TransparentFX, Ignore Raycast, Water, UI). 0.5.9 pushed (tag v0.5.9).
+13. After 0.5.9 (unreleased): drops falling from high up burst (FallSplash in FlowCore.cs: spines, satellites,
+   fine droplets thrown back up; k = (speed-2)/3, 0..1.5). Landing speed = ImpactAt(p): the droplet grid in
+   FlowCore.Oxygen.cs now holds every airborne drop with its speed (oxSpeed), last frame's nearest drop within
+   0.03 + speed x 0.05 m and not below the landing. Used by Spatter (deposits) and LayGameSplat (painted
+   landings). Status "drops landing hard N". Head shots showed a big drop for a second: Kind.Puff (mist puffs)
+   are no longer drawn as beads, beads capped at 25 mm (MaxDrawnDrop); DebugLog logs the first 6 big/puff
+   drops ("big game droplet ..."). Waiting for the owner's test.
+14. 0.6.0 (unreleased, version bumped): performance for lower-end PCs. FlowCore.Perf.cs times each part of Tick
+   (Lap(Sec.X)) and the droplet / deposit hooks; status line ends "cpu: Sanguine A ms a frame (worst B), game frames
+   C ms (worst D); most: <top 6 parts>; droplet hook ..., deposit hook ...". GPU time isn't in it. Fixes made before
+   any numbers: GatherPushers re-checks tiles with nothing movable over them every 3-5 frames (Tile.PushQuietUntil),
+   caches what each collider is (colKind, cleared every 10 s), OverlapBoxNonAlloc into a 256 buffer (falls back to
+   OverlapBox), ClosestPoint only for moving things; ListBodies uses FindObjectsByType(Type, Exclude, None) (the
+   2-arg overload is stripped) instead of FindObjectsOfTypeAll; TrackDrop skips slow straight-down drips (status
+   "slow drips not followed N"); wall smears look at clean parts off walls every 4th frame. Next: read the owner's
+   cpu line and go after the biggest part; if Sanguine's ms are small next to the frame time, the lag is the GPU or
+   the game's own per-body work (its skin-blood sim and tessellated wounds, see above).
+   Owner: lag better, but bad on the modded pc_construction map. Its log: Sanguine 4-8 ms of 15-38 ms frames, 256
+   tiles (atlas full); "objects pushing blood" 2.2-3.2 ms, floor scans 0.6-2.9 ms (half the blocks cell by cell:
+   cluttered floors), flying drops drawn 0.5-1 ms even with few drops. On normal maps Sanguine is 0.1-1.3 ms.
+15. 0.6.1 (unreleased): pushers: overlap results read as raw pointers (RawElement, checked once against the indexer),
+   so scenery never gets a wrapper; movable colliders remembered across frames (seenAt: position, contact, time), so a
+   tile whose movables all lie still goes quiet 3-5 frames like an empty one; status "pusher checks a frame: N tiles,
+   M colliders (K movable)". Drops mesh: only quads used last frame are collapsed (dropsInMesh), and it shrinks back
+   3 s after a big spray. Floor scans: 1 ms a frame when no blood waits on any queued tile (3 ms when it does).
+   Streams: a melee neck slit spurts from several points, and joining the next drop by age zigzagged between them;
+   now each drop joins the older drop ahead of it along their mean velocity (sideways off it < 4 mm + 0.35 x along,
+   cheapest side + 0.25 x along, each drop continued by at most one: HasUp).
+   Basins (FlowCore.Basins.cs, setting BasinFill 30x, menu "Tubs and sinks fill"; owner asked for the map's bathtub to
+   fill): Route() offers floor blood to BasinTake first. Probe (max 3 a frame; misses remembered per 0.3 m cell): 8
+   rays at +4 cm all hit within 1.8 m, < 2.3 m across, >= 5 of 8 sides low (horizontal rays stepping up 6 cm until
+   they pass over or jump > 11 cm further, else the hit collider's bounds < 1 m tall), rim >= 6 cm up; then a grid
+   (<= 5 cm) of down rays from rim + 15 cm, flood from the landing point under the rim; reaching the grid edge = not
+   closed. Holds ml x VolumeScale x BasinFill; level by bisection; drawn with the wound pools' blob shader
+   (ripples, depth-texture edges); full: pours real ml x4 onto the floor past the lowest side. DebugLog: "basin found
+   ..." and the first 10 "not a basin at ...: why" (only for places with >= 6 sides closed); status "basins ...".
+   Owner: tubs didn't really work, parked (only one map has a tub). Now a test option, off by default: config key
+   BasinFillTest (renamed so the 30x already in owners' configs is dropped), menu "Tubs and sinks fill (test)".
+16. 0.6.1: the mop (FlowCore.Mop.cs, shader Hidden/CarlFlow/Mop = CarlFlowMop.shader in the bundle; owner's idea, owner
+   picked: a visible mop, soaks up then smears when full). Keys through the game's own controls
+   (`LabControls.KeyDown(KeyCode)`, ignored while `Typing975`/`Capturing` or `session.InMenu`/`Paused`); settings MopKey
+   (M) / MopWringKey (N), menu choice rows (letters, Mouse4/5, Off). Head on the floor where the camera looks within
+   1.15 m of a hand point (cam + right .22 - up .30 + fwd .30); looking ahead: floor as far out as it reaches; looking
+   up: held up. Soaking = negative splats along the head's path (MopSplat, sigma 7 cm), marked in splatB.y as 2500 +
+   scrub; CarlFlowSim's SplatAmount returns that scrub x gaussian and the SIM pass multiplies the stain by 1 - scrub.
+   Gain estimated from the coarse wetness map (WetAt) less a per-block tally (mopTaken, cleared once a map asked
+   for after it arrives: coverageAskedFrame). Capacity 150 ml; > 55 % soaked: smears 3 streaks (SmearLine), x
+   SmearCarry; lifted: drips (Droplets.Launch Drip); swung > 2.2 m/s: flings Spray drops; wring: lifts 30 cm,
+   twists, pours as Spurt drops over 1.4 s. Also a pusher (first in the list). Drawn as camera-facing ribbons: handle,
+   clamp, 24 strands x 4 segments with lagging tips; strands go red from the tips (_MopBlood), keep a stain
+   (_MopStain). Status "mop ...: holds, soaked up, smeared, dripped/flung, wrung out, scrub splats"; perf section
+   "mop". Owner's test: works; M opens the game's medical menu (defaults now Z and ` (backtick); the owner's own config
+   has Z / O), flung too much mess while moving about, too short (had to crouch), too small, held too little, the
+   weapon still showed. Now: reach 2.1 m, handle runs 0.2 m past the hand, head ~1.5x (28 strands 26-34 cm, spread
+   13-24 cm, sigma 11 cm), holds 600 ml; drips only past 30 % soaked; flings only when lifted and swung > 3.5 m/s
+   relative to the hand (mopHandVel), so walking doesn't fling. Weapon: its renderers (`LabPlayer.weaponRenderers`)
+   forceRenderingOff while the mop is out (restored after), and a prefix on `LabPlayer.WeaponInput` skips it
+   (GameHooks.WeaponInputPrefix, MopHoldsHands): no firing / switching. Owner picked "scrub strokes": left mouse
+   (LabControls.KeyHeld(Mouse0)) held on a floor pushes/pulls the head 0.32 m at 1.4 Hz along the view and sweeps
+   0.26 m at 0.7 Hz sideways round the aim point. Status adds "weapon held off while out / NOT held off (hook
+   missing), weapon parts hidden N". Owner's test: weapon AND player body still drawn although the log said hook in and
+   10 weapon parts hidden). Cause (owner): CARL Silly Cat (plugins/CARLSillyCat, source there) sets forceRenderingOff /
+   enabled on its cat model, first-person body, glasses, root-level "Silly Cat weapon arms" and the stock weapon hands
+   in Camera.FireOnPreCull/PreRender postfixes, every camera; it sets their layers only when it builds them. A first
+   try culled the player's own layers (shared layers were kept, so it missed them). Now MopCullPlayer/MopMoveRenderers:
+   every renderer of weaponRenderers / under Weapon (weapon), named "Silly Cat..." itself or its parent (cat), or under
+   player / mine (player) is moved (its GameObject, unless it has a collider) to the highest layer >= 8 nothing else
+   is drawn on (unnamed first), rescanned every 1.5 s, and that layer is taken out of every enabled camera's
+   cullingMask; all restored when put away. DebugLog: "mop hides the player on layer N: player a, weapon b, Silly Cat
+   c renderers moved, d kept (they have a collider)"; status "renderers moved out of view: ...". Owner: worked, but wants
+   the arms and player model (cat) kept in view: now only weapon renderers (not Silly Cat's) are moved.
+   Owner then called the mod done and picked two more of my ideas (also 0.6.1):
+17. Luminol (FlowCore.Luminol.cs; LuminolKey J held, LuminolGlow 1, menu "Luminol spray (hold)" / "Luminol glow"):
+   sim pass 11 TRACE max-blends (BlendOp Max) (h + stain) x 1000 = mm into traceRT (RHalf, one target, cleared only when
+   a tile is reused), once per frame with sim steps, so the mop's scrub doesn't erase it. Spray: 2 rays a 0.05 s in a
+   ~9 degree cone (SurfacesMask, 5 m), spots (xyz, time) >= 0.15 m apart, max 128, in a 128x1 texture _CFLumiSpots;
+   _CFLumi = (count, now, glow, 30 s); box _CFLumiMin/Max. Surface shader: LuminolAt (gaussian sigma 16 cm, fades in
+   0.5 s, out over 10 s after 30) x trace/0.03 mm, only where the trace is non-zero; grainy blue Emission; with no
+   blood showing it draws glow alone (albedo 0, alpha = glow). Status "luminol: sprayed N spots, M glowing".
+   Owner's idea: luminol still finds blood after the game's clear-blood key. BloodPools.Clear now runs ClearBlood
+   (fluid RTs, splats, drains, prints, basins etc. cleared; tiles, beds, views and traceRT kept), unless the player
+   object differs from the one the tiles were made under (tilesPlayer; then ClearAll as before). A new LabEffects
+   (level load) still runs ClearAll. SceneManager's GetActiveScene().handle/name/buildIndex are stripped: don't use.
+   Status "(blood cleared keeping tiles Nx)".
+   Owner: 256 patches hold too little. A 4096 atlas would be ~2 GB of fluid RTs, so instead GHOST patches
+   (FlowCore.Ghosts.cs, shader Hidden/CarlFlow/Ghost = CarlFlowGhost.shader): Release() (a full atlas recycling its
+   oldest-dry tile) first copies the tile's trace (sim pass 12 COPYRECT, _CFSrc/_CFSrcRect) into ghostTraceRT
+   (RHalf, 4096 px = 1024 slots at TileRes 128, ~32 MB) and keeps a 17x17 mesh of its surface (Off heights;
+   uv2.x = 0 over gaps / beside > 6 cm steps -> clipped), placed like the tile's view. Ghosts draw only the glow and
+   are SetActive only while luminol spots exist and their box meets the spots' box (ShowGhosts). Full: the oldest
+   ghost is reused. CreateTile/CreateWallTile -> GhostRevive: a ghost at the same place (floors same Ix/Iz, |dy| < 0.9;
+   walls origin < 0.25 m, same facing) is copied back into traceRT after the new tile's clear (restoreOps,
+   RunGhostRestores; its slot freed only then). ClearAll clears ghosts; ClearBlood keeps them.
+   Status "ghost patches N/1024 (made, taken back, shown)".
+18. Serum separation (SerumSeparation 1, menu "Serum round old pools"; _CFSerum = (strength, clot, 1.5 clot)): surface
+   shader SerumAt: floors only, pixels outside or at the rim of a pool (c < 4 x edge) look 1.5 and 3 cells out
+   (x 0.6 + 0.4 strength) for pool (show depth) whose age passed a clot; straw-yellow (pinker near the clot), glossy,
+   alpha 0.5 outside the pool, mixed into the rim inside. Bare floor leaves after 5 looks. Visual only (no fluid).
+   Waiting for the owner's test of both.
+   Owner: "it can't go up, only side to side": strokes now centre 0.36 m closer near full reach (the push forward was
+   rejected there) and an off-reach stroke halves instead of being dropped; right mouse held lifts the head 0.4 m.
+   After wringing it hovers 0.25 m for 1.5 s (mopHover) so it doesn't soak the wrung blood straight back up.
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
   materials, runs/strokes/coats, `ShowFilm(CommandBuffer)` draws `overlay` over the SkinnedMeshRenderer `skin`).
   Plan: keep the game's sim, swap `SkinBlood.overlay`'s shader for a Sanguine one reading the same textures.
-  First a diagnostic build (log overlay shader name, passes, queue, keywords, property names, RT formats).
+  Read offline from CARL_Data/resources.assets (printable strings of the serialized shader; programs are LZ4):
+  shader `ImpactLab/BloodSkin`, property _SkinBlood ("Blood on the skin"), passes LightMode Always + ForwardBase,
+  Queue AlphaTest+48, RenderType Transparent, inputs POSITION/NORMAL/TEXCOORD, uniforms _SkinAtlasMetres,
+  _SkinChainRect, _SkinClock, _SkinCoverFrom/_SkinCoverSpan, _SkinO2, _SkinWrap, _BloodCalmFray, _BloodO2,
+  _BloodEnv832, _BloodMatte (+ _LightColor0, SH). Also Hidden/ImpactLab/BloodSkinPaint, BloodSkinSim,
+  ImpactLab/BloodSkinDeform, SkinDeform. Stripped in the game (don't call): Shader.GetPropertyCount/Name/Type,
+  Material.passCount/GetPassName, MaterialPropertyBlock.GetTexture(string), Mesh.vertexAttributeCount/GetVertexAttribute,
+  Camera.GetCommandBuffers/commandBufferCount, CommandBuffer.name, RenderTexture.useMipMap, Shader.GetGlobalVector.
+  Probe build (FlowCore.SkinProbe.cs, DebugLog only, lines "Sanguine skin probe: ..."): materials + those values,
+  one bloody body's RTs/meshes/renderer materials, texture channel stats at 3/20/60 s. Remove it once read.
+  Probe results (owner's run): runtime shader names are `CarlGore/...` (SkinBlood.overlay = 'Blood on skin',
+  CarlGore/BloodSkin, queue 2498, apparently unused). What actually draws body blood: the body's
+  SkinnedMeshRenderer 'Continuous humanoid skin' (mesh 'Connected humanoid surface', 1044 verts, 1 submesh) has
+  2 materials: 'Skin (its wounds' shape)' CarlGore/SkinDeform (2000) and 'Blood on skin (its wounds' shape)'
+  CarlGore/BloodSkinDeform (2498); _SkinBlood comes from the renderer's property block. Textures per body:
+  'Skin blood' 512x512 ARGBHalf trilinear (r = film up to ~2, = state.r; g 0.03-0.11; b 0-0.1; a rises with
+  time, many texels share a value like 2.6016 = probably the clock when laid), 'Skin film' state/next 512x512
+  RGFloat point (r = film, g = up to 26, accumulates), sink ARGBHalf. SkinBlood also has its own 'Skin blood
+  paint' mesh (2048-4096 verts) for painting. A replacement shader must reproduce BloodSkinDeform's wound
+  deformation (strings _BoreSdfSkin*, _DFilmBare51m, _DNoBlood). Decompiled (UnityPy 1.25.4 installed with the
+  owner's OK; its export() can't read Unity 6 program types, so: read_typetree -> compressedBlob/offsets/lengths ->
+  lz4 -> scan for DXBC -> d3dcompiler_47 D3DDisassemble via ctypes; scripts were in the session scratchpad).
+  ImpactLab/BloodSkinDeform (path id 279 in resources.assets; the runtime CarlGore/* names are CARL Blood Colors'
+  patched copies in its carlgore.assets) = tessellated: vs + hull + domain (~3600-4000 instructions, the wound
+  shapes, a 1718-vector global constant buffer of wound data) + ps (~1100 instructions, loops up to 192 wounds per
+  pixel). Its only named inputs: _SkinBlood, _DStore, _Bore*, _DNear/_DSegment/_DTessMax, shadows, camera; no
+  look knobs. Owner's idea parked: replacing it means rewriting all that; the only realistic route is DXBC-patching
+  its pixel shader's final shading (as Blood Colors' tools/goreshaders already does for its colours), better done
+  in Blood Colors, which already replaces this exact shader. Probe removed.
 - Lag: owner found it is mostly there while the CARL that made the blood is still on the map; deleting him
   removes most of it, however much blood there is. So it's per-body work, not the fluid: suspects are
   ListBodies/RefreshPartPositions, pushers from body parts (GatherPushers), NoteBleeding/TrackDrop per game
-  droplet (Emit prefix), wall smears (UpdateWallSmears), cavities, LungFroth body checks. Profile those first.
+  droplet (Emit prefix), wall smears (UpdateWallSmears), cavities, LungFroth body checks. Being profiled (item 14).
 - If floor blood still lags in big bursts: let BakeStep use more than 3 ms while tiles with blood are waiting.
 Game 0.10.64f (gore overhaul) needed no changes.
 

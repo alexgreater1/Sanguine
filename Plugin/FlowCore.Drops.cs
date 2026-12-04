@@ -22,13 +22,17 @@ internal sealed partial class FlowCore
     private MeshRenderer dropRenderer;
     private Mesh dropMesh;
     private int dropCap;                                   // quads the mesh has room for
+    private int dropsInMesh;                               // quads in use last time it was built (the rest are collapsed)
+    private int dropNeedPeak;
+    private float dropShrinkTimer;
     private Il2CppStructArray<Vector3> dropPos, dropNor;
     private Il2CppStructArray<Vector4> dropTan;
     private Il2CppStructArray<Vector2> dropUv, dropUv2;     // uv2.x = oxygen (-1 venous .. +1 arterial)
     private Renderer gameDropRenderer;                     // the game's droplet particles, hidden while ours draw
     private bool dropsBroken, dropsShown;
-    private int dropsDrawnMax;
+    private int dropsDrawnMax, bigDropsLogged;
     private const int MaxDrawnDrops = 4096;
+    private const float MaxDrawnDrop = 0.025f;             // m: the widest a drop is drawn
 
     private bool FluidDropsWanted => dropMat != null && !dropsBroken && AllBloodActive && Settings.FluidDroplets.Value;
 
@@ -53,7 +57,18 @@ internal sealed partial class FlowCore
             var arr = bd.drops;
             if (n <= 0 || arr == null || !CameraPos(out Vector3 cam)) { HideOwnDrops(); return; }
             n = Math.Min(n, arr.Length);
-            EnsureDropMesh(n * 2);                                   // drops, and stream pieces between them
+            // room for the drops and the stream pieces between them; after a big spray the mesh
+            // shrinks back once 3 s go by needing under a quarter of it (0.6.1: every frame sends
+            // the whole mesh, however few drops are in it)
+            int need = n * 2;
+            if (need > dropNeedPeak) dropNeedPeak = need;
+            if ((dropShrinkTimer += Time.unscaledDeltaTime) > 3f)
+            {
+                dropShrinkTimer = 0f;
+                if (dropCap > 256 && dropCap >= 4 * Math.Max(64, dropNeedPeak)) dropCap = 0;   // rebuilt smaller just below
+                dropNeedPeak = need;
+            }
+            EnsureDropMesh(need);
             bool oxOn = OxStrength > 0f;
             streamPts.Clear();
 
@@ -67,7 +82,18 @@ internal sealed partial class FlowCore
             {
                 var d = arr[i];
                 float dia = d.Diameter;
-                if (!(dia > 0f) || dia > 0.05f) continue;               // no size, or a big soft puff
+                var kind = d.Kind;
+                if (Settings.DebugLog.Value && bigDropsLogged < 6 && d.Age < 0.05f && (kind == BloodDroplets.Kind.Puff || dia > 0.012f))
+                {
+                    bigDropsLogged++;
+                    var vv = d.V;
+                    Plugin.L.LogInfo($"Sanguine: big game droplet {kind}: diameter {dia * 1000f:0.#} mm, volume {d.Volume:0.###}, " +
+                                     $"speed {MathF.Sqrt(vv.x * vv.x + vv.y * vv.y + vv.z * vv.z):0.##} m/s, life {d.Life:0.##}, source {d.Source}, part {d.Part}" +
+                                     (kind == BloodDroplets.Kind.Puff ? " (a mist puff: not drawn)" : $" (drawn {Math.Min(dia * Math.Clamp(Settings.DropletSize.Value, 0.25f, 6f), MaxDrawnDrop) * 1000f:0} mm)"));
+                }
+                // no size, or a soft mist puff (the game draws those as a fading cloud, not a drop;
+                // as a glossy bead it was a big blob hanging a second where a head was shot)
+                if (!(dia > 0f) || dia > 0.05f || kind == BloodDroplets.Kind.Puff) continue;
                 var p = d.P;
                 float tx = cam.x - p.x, ty = cam.y - p.y, tz = cam.z - p.z;
                 float dist = MathF.Sqrt(tx * tx + ty * ty + tz * tz);
@@ -81,21 +107,21 @@ internal sealed partial class FlowCore
                 else a = camRight;
                 var b = Cross(nrm, a);
                 float speed = MathF.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-                // at least about a pixel and a half wide, so far drops don't flicker
-                float halfW = Math.Max(dia * size * 0.5f, dist * 0.0009f);
+                // at least about a pixel and a half wide, so far drops don't flicker; at most
+                // MaxDrawnDrop across (the game's biggest gush drops read as blobs past that)
+                float halfW = Math.Max(Math.Min(dia * size, MaxDrawnDrop) * 0.5f, dist * 0.0009f);
                 float halfL = halfW * (1f + Math.Min(speed * 0.15f, 2.5f));
-                float ox = 0f;
-                if (oxOn) { OxAdd(p, d.Sat); ox = OxOfSat(d.Sat); }
+                OxAdd(p, d.Sat, speed);
+                float ox = oxOn ? OxOfSat(d.Sat) : 0f;
                 // drops from one wound, close in time and space, are a stream (fast bleeding):
                 // pieces are drawn between them below. Spurts (pumped out, arterial or venous) and a
                 // wound's own drips (the game's, part >= 0) when they pour out fast; never drips off
                 // edges, ceilings or limbs hanging still (those come slower, or are Sanguine's, part -1)
-                var kind = d.Kind;
                 if (kind == BloodDroplets.Kind.Spurt || (kind == BloodDroplets.Kind.Drip && d.Part >= 0))
                     streamPts.Add(new StreamPt
                     {
                         Key = ((long)d.Source << 16) ^ ((long)(byte)d.Part << 8) ^ (long)(byte)kind,
-                        Age = d.Age, P = p, HalfW = halfW, Ox = ox, Speed = speed, Q = drawn,
+                        Age = d.Age, P = p, V = v, HalfW = halfW, Ox = ox, Speed = speed, Q = drawn,
                         Spurt = kind == BloodDroplets.Kind.Spurt
                     });
                 int o = drawn * 4;
@@ -109,13 +135,14 @@ internal sealed partial class FlowCore
             }
             drawn = AddStreams(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);
             if (drawn == 0) { HideOwnDrops(); return; }
-            // the rest of the mesh: collapsed to nothing
+            // quads used last frame and not now: collapsed to nothing (the rest still are)
             var corner = new Vector3(lx, ly, lz);
-            for (int q = drawn * 4; q < dropCap * 4; q++)
+            for (int q = drawn * 4; q < Math.Min(dropsInMesh, dropCap) * 4; q++)
             {
                 dropPos[q] = corner;
                 dropUv[q] = default;
             }
+            dropsInMesh = drawn;
             dropMesh.vertices = dropPos;
             dropMesh.normals = dropNor;
             dropMesh.tangents = dropTan;
@@ -145,7 +172,7 @@ internal sealed partial class FlowCore
     }
 
     // ---- streams (0.5.9): fast bleeding drawn as a continuous jet, not a string of beads ----
-    private struct StreamPt { public long Key; public float Age, HalfW, Ox, Speed; public Vector3 P; public int Q; public bool Spurt, Joined; }
+    private struct StreamPt { public long Key; public float Age, HalfW, Ox, Speed; public Vector3 P, V; public int Q; public bool Spurt, Joined, HasUp; }
     private readonly System.Collections.Generic.List<StreamPt> streamPts = new();
     private int streamPiecesMax, streamFlowMax;
     private const float StreamWidth = 0.65f;   // 0.85 looked like wide silly string, 0.45 too thin   // a stream's width, as a share of its drops' drawn width
@@ -156,23 +183,47 @@ internal sealed partial class FlowCore
     // beads on a string. Spurts: within 0.12 s; a wound's drips only when they pour (within
     // 0.05 s, 20+ a second), so slow bleeding stays separate drops, and each heartbeat's pulse is
     // its own jet. Returns the new count of quads.
+    //
+    // Each drop is joined to the drop AHEAD of it on its own path: an older one from the same wound
+    // that lies along the two drops' direction of travel (a ballistic pair's chord runs along their
+    // mean velocity), closest first. A long cut (a melee slit across the neck) spurts from several
+    // points at once; joining simply the next drop by age hopped between those jets (zigzag).
     private int AddStreams(Vector3 cam, int drawn, ref float lx, ref float ly, ref float lz, ref float hx, ref float hy, ref float hz)
     {
         int pieces = 0, flow = 0;
         if (streamPts.Count < 2) return drawn;
         streamPts.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Age.CompareTo(y.Age));
-        for (int i = 1; i < streamPts.Count && drawn < dropCap; i++)
+        int count = streamPts.Count;
+        for (int i = 0; i < count - 1 && drawn < dropCap; i++)
         {
-            var s0 = streamPts[i - 1];
-            var s1 = streamPts[i];
-            if (s0.Key != s1.Key) continue;
+            var s0 = streamPts[i];
             bool spurt = s0.Spurt;
-            if (s1.Age - s0.Age > (spurt ? 0.12f : 0.05f)) continue;
-            float ex = s1.P.x - s0.P.x, ey = s1.P.y - s0.P.y, ez = s1.P.z - s0.P.z;
-            float len = MathF.Sqrt(ex * ex + ey * ey + ez * ez);
-            float sp = Math.Max(s0.Speed, s1.Speed);
-            float reach = spurt ? Math.Max(0.1f, sp * 0.12f) : Math.Max(0.04f, sp * 0.06f);
-            if (len < 1e-4f || len > reach || float.IsNaN(len)) continue;
+            float gap = spurt ? 0.12f : 0.05f;
+            int best = -1;
+            float bestCost = float.MaxValue, ex = 0f, ey = 0f, ez = 0f;
+            for (int j = i + 1; j < count && j <= i + 24; j++)
+            {
+                var c = streamPts[j];
+                if (c.Key != s0.Key || c.Age - s0.Age > gap) break;
+                if (c.HasUp) continue;                               // already continues another drop
+                float dx = c.P.x - s0.P.x, dy = c.P.y - s0.P.y, dz = c.P.z - s0.P.z;
+                float l = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
+                float sp = Math.Max(s0.Speed, c.Speed);
+                float reach = spurt ? Math.Max(0.1f, sp * 0.12f) : Math.Max(0.04f, sp * 0.06f);
+                if (l < 1e-4f || l > reach || float.IsNaN(l)) continue;
+                // along their mean velocity, and how far off to the side of it
+                float ux = s0.V.x + c.V.x, uy = s0.V.y + c.V.y, uz = s0.V.z + c.V.z;
+                float lu = MathF.Sqrt(ux * ux + uy * uy + uz * uz);
+                if (lu < 1e-3f) continue;
+                float along = (dx * ux + dy * uy + dz * uz) / lu;
+                if (along <= 0f) continue;                           // the older drop must be downstream
+                float side = MathF.Sqrt(Math.Max(0f, l * l - along * along));
+                if (side > 0.004f + 0.35f * along) continue;         // a neighbouring jet, not this one
+                float cost = side + 0.25f * along;
+                if (cost < bestCost) { bestCost = cost; best = j; ex = dx; ey = dy; ez = dz; }
+            }
+            if (best < 0) continue;
+            var s1 = streamPts[best];
             var mid = new Vector3((s0.P.x + s1.P.x) * 0.5f, (s0.P.y + s1.P.y) * 0.5f, (s0.P.z + s1.P.z) * 0.5f);
             float tx = cam.x - mid.x, ty = cam.y - mid.y, tz = cam.z - mid.z;
             float dist = MathF.Sqrt(tx * tx + ty * ty + tz * tz);
@@ -185,8 +236,8 @@ internal sealed partial class FlowCore
             a = new Vector3(a.x / la, a.y / la, a.z / la);
             var b = Cross(nrm, a);
             float halfW = Math.Min(s0.HalfW, s1.HalfW) * StreamWidth;
-            s0.Joined = true; streamPts[i - 1] = s0;
-            s1.Joined = true; streamPts[i] = s1;
+            s0.Joined = true; streamPts[i] = s0;
+            s1.Joined = true; s1.HasUp = true; streamPts[best] = s1;
             if (!spurt) flow++;
             float halfL = la * 0.5f;
             float ox = (s0.Ox + s1.Ox) * 0.5f;
@@ -243,6 +294,7 @@ internal sealed partial class FlowCore
         int cap = 64;
         while (cap < n) cap *= 2;
         dropCap = cap;
+        dropsInMesh = 0;                                   // new arrays: all zero, every quad collapsed
         dropPos = new Il2CppStructArray<Vector3>(cap * 4);
         dropNor = new Il2CppStructArray<Vector3>(cap * 4);
         dropTan = new Il2CppStructArray<Vector4>(cap * 4);

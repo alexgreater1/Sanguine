@@ -167,21 +167,27 @@ Shader "Hidden/CarlFlow/Sim"
         //           row 1 = (tile index, froth + oxygen, end px x, end px y); end = start for a point.
         //           froth + oxygen (0.5.9): whole part = round((ox + 1) * 500), ox -1 venous (dark),
         //           0 unknown, +1 arterial (bright); fraction = froth 0..1 (x 0.999).
-        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox)
+        //           (0.6.1) whole part >= 2500: the player's mop (amplitude < 0 takes liquid out),
+        //           fraction = how much of the dried stain under its middle it scrubs off.
+        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox, out float scrub)
         {
             float u = (k + 0.5) / MAX_SPLATS;
             float4 a = tex2Dlod(_CFSplats, float4(u, 0.25, 0, 0));
             float4 c = tex2Dlod(_CFSplats, float4(u, 0.75, 0, 0));
             float whole = floor(c.y);
-            froth = saturate((c.y - whole) / 0.999);
-            ox = clamp(whole / 500.0 - 1.0, -1.0, 1.0);
+            bool mop = whole > 2499.5;
+            froth = mop ? 0 : saturate((c.y - whole) / 0.999);
+            ox = mop ? 0 : clamp(whole / 500.0 - 1.0, -1.0, 1.0);
+            scrub = 0;
             if (abs(c.x - myTile) > 0.5) return 0;
             float2 pc = (p + 0.5) - a.xy;
             float2 se = c.zw - a.xy;
             float L2 = dot(se, se);
             float t = L2 > 1e-6 ? saturate(dot(pc, se) / L2) : 0;
             float2 dd = pc - se * t;
-            return a.w * exp(-dot(dd, dd) / (2.0 * a.z * a.z));
+            float g = exp(-dot(dd, dd) / (2.0 * a.z * a.z));
+            if (mop) scrub = saturate((c.y - whole) / 0.999) * g;
+            return a.w * g;
         }
 
         // The pushers (things moving through blood) whose path this frame comes near p's tile, as
@@ -409,15 +415,16 @@ Shader "Hidden/CarlFlow/Sim"
                 float h = max(0, s.x + dt * (inF - outF));
 
                 // fresh blood from the game
-                float added = 0;
+                float added = 0, scrubbed = 0;
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth, ox;
-                    added += SplatAmount(k, p, myTile, froth, ox);
+                    float froth, ox, scrub;
+                    added += SplatAmount(k, p, myTile, froth, ox, scrub);
+                    scrubbed = max(scrubbed, scrub);
                 }
-                h = max(0, h + added);                         // (splashes take blood out: never below empty)
+                h = max(0, h + added);                         // (splashes and the mop take blood out: never below empty)
 
-                float stain = s.y, age = s.z, oxy = s.w;
+                float stain = s.y * (1.0 - saturate(scrubbed)), age = s.z, oxy = s.w;   // the mop scrubs dried blood off
                 if (added > 0)
                 {
                     float fresh = saturate(added / max(h, 1e-7));
@@ -655,8 +662,8 @@ Shader "Hidden/CarlFlow/Sim"
                 float myTile = TileIndexOf(p);
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth, ox;
-                    float add = SplatAmount(k, p, myTile, froth, ox);
+                    float froth, ox, scrub;
+                    float add = SplatAmount(k, p, myTile, froth, ox, scrub);
                     m += add * float2(froth, ox);
                 }
                 return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(m.y / hN, -1.0, 1.0), 0, 0);
@@ -783,6 +790,44 @@ Shader "Hidden/CarlFlow/Sim"
                 }
                 return float4(saturate(k), 0, 0, 0);
             }
+            ENDCG
+        }
+
+        // 11: TRACE ------------------------------------------------------------------
+        //    The most blood (liquid + dried residue, in mm) a cell has ever held, for luminol:
+        //    kept with a Max blend into one half-float target, so the mop scrubbing a floor
+        //    clean leaves it as it was. Cleared only when the tile is reused.
+        Pass
+        {
+            BlendOp Max
+            Blend One One
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float b = Load(_CFBed, p).r;
+                if (b > WALL || b < -WALL) return 0;
+                float4 s = Load(_CFState, p);
+                return float4(min((s.x + s.y) * 1000.0, 60000.0), 0, 0, 0);
+            }
+            ENDCG
+        }
+
+        // 12: COPYRECT ---------------------------------------------------------------
+        //    Copies one tile's region of _CFSrc (_CFSrcRect, in its uv) into the drawn region:
+        //    a recycled tile's luminol trace into the ghost atlas, and back when a tile is made
+        //    there again (FlowCore.Ghosts.cs). Same cell count both sides, sampled at cell centres.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 frag(v2f i) : SV_Target { return tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0)); }
             ENDCG
         }
     }

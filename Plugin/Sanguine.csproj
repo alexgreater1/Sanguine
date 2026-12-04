@@ -42,6 +42,7 @@
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(BepInExDir)\interop\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
     <!-- the game's own blood sounds (vomited blood) -->
     <Reference Include="UnityEngine.AudioModule"><HintPath>$(BepInExDir)\interop\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(BepInExDir)\interop\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>$(BepInExDir)\interop\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 

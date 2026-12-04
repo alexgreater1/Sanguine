@@ -53,6 +53,7 @@ internal static class SanguineMenu
     // =====================================================================
 
     private static readonly string[] PrintChoices = { "Auto", "Paws", "Shoes", "Off" };
+    private static readonly string[] MopKeys = { "Off", "Z", "`", "M", "N", "B", "G", "H", "J", "K", "L", "U", "Y", "X", "C", "V", "T", "O", "P", "Mouse4", "Mouse5" };
 
     // LabHUD.FoldRow returns true only in the event its header is clicked (a toggle request), not
     // whether the section is open: the caller keeps the open state. (0.5.0-0.5.2 assigned its
@@ -84,6 +85,12 @@ internal static class SanguineMenu
                    "How much blood bodies drag along and smear on floors and walls");
             Number(hud, body, "Coughing / vomiting blood", Settings.MouthBlood, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x",
                    "Lung and airway wounds cough blood up, stomach and upper gut wounds vomit it");
+            Choice(hud, body, "Mop key", Settings.MopKey, MopKeys, "Takes out a mop (hold left mouse to scrub): soaks up blood where you look, smears it once full");
+            Choice(hud, body, "Wring out the mop", Settings.MopWringKey, MopKeys, "Squeezes the mop out: what it soaked up pours out under it");
+            Choice(hud, body, "Luminol spray (hold)", Settings.LuminolKey, MopKeys, "Sprays luminol where you look: wherever blood has ever been glows blue for ~30 s, even mopped up");
+            Number(hud, body, "Luminol glow", Settings.LuminolGlow, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x", "How brightly sprayed luminol glows");
+            Number(hud, body, "Tubs and sinks fill (test)", Settings.BasinFill, 0f, 100f, 5f, v => v <= 0f ? "Off" : $"{v:0}x",
+                   "Blood landing in a bathtub or sink fills it up (counts this many times over). Still being tested");
             Switch(hud, body, "Pools in wounds (test)", Settings.CavityPooling, "Wounds facing up fill with blood and spill over. Still being tested");
         }
 
@@ -92,6 +99,7 @@ internal static class SanguineMenu
         {
             Number(hud, body, "Shine", Settings.Shine, 0f, 1f, 0.05f, v => $"{v * 100f:0}%", "Wet reflections and glints");
             Number(hud, body, "Brightness", Settings.Brightness, 0.3f, 2f, 0.05f, v => $"{v:0.00}x", "Lower: darker blood");
+            Number(hud, body, "Serum round old pools", Settings.SerumSeparation, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools left standing well past clotting push out a ring of clear, yellowish serum");
             Number(hud, body, "Clot skin", Settings.ClotSkin, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools sitting ~30-70 s (sooner with faster drying) skin over; it tears when disturbed");
             Number(hud, body, "Tendrils", Settings.PoolTendrils, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%", "Spreading pools reach out in tendrils instead of circles");
             Number(hud, body, "Arterial / venous colour", Settings.BloodOxygen, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}",

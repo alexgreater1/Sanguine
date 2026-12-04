@@ -84,7 +84,13 @@ internal static class GameHooks
         fed += Hook(h, typeof(BloodShapes), nameof(BloodShapes.Splat), nameof(SplatPrefix), null);
         fed += Hook(h, typeof(LabEffects), nameof(LabEffects.Print), nameof(PrintPrefix), null);
         if (fed < 7) Plugin.L.LogWarning($"Sanguine: only {fed} of 7 hooks for the game's mist, splats, prints and body smears are in (those not hooked stay hidden when all blood is fluid)");
+        // the mop (0.6.1): while it is out, the player's weapon takes no input (no firing, no
+        // switching): the left mouse button scrubs instead
+        MopWeaponHook = Hook(h, typeof(LabPlayer), nameof(LabPlayer.WeaponInput), nameof(WeaponInputPrefix), null) > 0;
     }
+
+    internal static bool MopWeaponHook;
+    private static bool WeaponInputPrefix() => !FlowCore.MopHoldsHands;
 
     // ---- floor blood the fluid got this frame: the game may draw a splat or a print at the same
     // spot for the same blood, which is then not fed twice ----

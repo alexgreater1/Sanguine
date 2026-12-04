@@ -20,8 +20,8 @@ drawn like the game's own settings:
   stains beside the fluid), *Blood style* (Realistic, Runny, Syrupy, Jelly, Never dries, Blood bath,
   Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
   *Splatter*, *Spatter* (how big and splashy drop splats and mist are), blood on walls and ceilings,
-  *Splashes*, *Footprints*, *Smears*, *Coughing / vomiting blood*, *Pools in wounds (test)*.
-* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Arterial / venous colour*, *Lung froth*, *Fluid droplets*
+  *Splashes*, *Footprints*, *Smears*, *Coughing / vomiting blood*, *Mop key*, *Wring out the mop*, *Luminol spray (hold)*, *Luminol glow*, *Tubs and sinks fill (test)*, *Pools in wounds (test)*.
+* **Sanguine: look**: *Shine*, *Brightness*, *Serum round old pools*, *Clot skin*, *Tendrils*, *Arterial / venous colour*, *Lung froth*, *Fluid droplets*
   (blood in the air drawn as the same fluid), *Droplet size*, *Reflections*,
   and a button that resets every Sanguine setting.
 
@@ -83,6 +83,11 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
 | `BloodOxygen` | Arterial blood (from arteries, full of oxygen) is a brighter scarlet and venous blood darker, in the air and in the pools it makes; fast arterial bleeding is drawn as a continuous stream (0 = all one colour, up to 2) |
 | `MouthBlood` | Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up (frothy), a wounded stomach or upper gut makes them vomit it in gushes; unconscious and freshly dead bodies let it run out of the mouth (0 = off, up to 3) |
+| `BasinFillTest` | (Test, off by default) Bathtubs, sinks and other basins fill up with the blood that lands in them, as a level pool that rises and pours over the rim when full; blood landing in one counts this many times over (0 = off) |
+| `MopKey` | Key that takes out a mop and puts it away (a letter, ` (backtick), Mouse4, Mouse5 or Off; default Z). Its head rests on the floor where you look; hold the left mouse button to scrub back and forth (your weapon is put out of sight and doesn't fire while the mop is out). It soaks up pools and scrubs dried blood off; once soaked it smears blood around instead, drips when you lift it (look up) and flings drops when swung hard |
+| `MopWringKey` | Key that wrings the mop out: it lifts and everything it soaked up pours out under it (default ` (backtick)) |
+| `LuminolKey` | Hold to spray luminol where you look (default J): wherever blood has ever been, even mopped up or dried away, the sprayed patch glows blue for ~30 s. Remembers about 1,280 square metres of the most recent blood, and survives the game's clear-blood key (a new level forgets it) |
+| `LuminolGlow` | How brightly luminol glows (0 = off, up to 3) |
 | `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools, also drawn taller) |
 | `BakeRaysPerFrame` | Physics queries per frame for scanning the floor under newly wetted spots (open floor is scanned coarse and filled in, so new spots go live within a frame or two) |
 | `CavityPoolingUnfinished`, `CavitySize` | Being tested, off by default: open wounds facing up fill with the body's own bleeding, standing level inside the hollow the game cut, up to its rim; they spill over the rim's lowest point when full and pour out when the body is turned. `CavitySize`: how much they hold (lower = they fill to the rim with less blood) |
@@ -92,6 +97,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `CeilingBlood` | Blood thrown up onto ceilings and undersides sticks, gathers into hanging drops and drips onto the floor |
 | `WallBlood`, `WallStick` | Blood on walls: specks cling, bigger splashes run down in streaks and drip onto the floor; how deep blood must gather before it runs |
 | `ClotSeconds`, `Evaporation`, `DryRate`, `OxidiseSeconds` | How fast it stops, darkens and dries |
+| `SerumSeparation` | Pools left standing well past clotting push out a ring of clear, straw-yellow serum round their edge (0 = off, 2 = strong) |
 | `ClotSkin` | Old pools form a dull, wrinkled skin that tears where anything moves through it, showing wet blood underneath |
 | `VolumeScale`, `SplatRadius*` | How much fluid each game deposit makes and how wide it lands |
 | `BloodColor`, `Brightness` | Blood colour (close to how it shows on screen) and a multiplier on it |

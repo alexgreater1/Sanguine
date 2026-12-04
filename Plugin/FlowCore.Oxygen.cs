@@ -19,6 +19,7 @@ internal sealed partial class FlowCore
     private readonly Dictionary<long, int> oxHead = new();
     private readonly int[] oxNext = new int[MaxOxPoints];
     private readonly Vector4[] oxPts = new Vector4[MaxOxPoints];
+    private readonly float[] oxSpeed = new float[MaxOxPoints];      // each drop's speed (m/s): how hard it lands
     private int oxCount;
     private const int MaxOxPoints = 2048;
     private const float OxCell = 0.3f;
@@ -41,26 +42,30 @@ internal sealed partial class FlowCore
 
     private static long OxKey(int x, int y, int z) => ((long)x * 73856093L) ^ ((long)y * 19349663L) ^ ((long)z * 83492791L);
 
-    private void OxAdd(Vector3 p, float sat)
+    // every drop in the air goes in the grid: its oxygen (for the tint) and its speed (for how
+    // hard it lands: drops falling from high up splatter, see Spatter / LayGameSplat)
+    private void OxAdd(Vector3 p, float sat, float speed)
     {
         if (sat < satMin) satMin = sat;
         if (sat > satMax) satMax = sat;
         float ox = OxOfSat(sat);
         if (ox > 0.3f) arterialDropsSinceLog++; else if (ox < -0.3f) venousDropsSinceLog++;
-        if (MathF.Abs(ox) < 0.1f || oxCount >= MaxOxPoints) return;
+        if (oxCount >= MaxOxPoints) return;
         long k = OxKey((int)MathF.Floor(p.x / OxCell), (int)MathF.Floor(p.y / OxCell), (int)MathF.Floor(p.z / OxCell));
         oxPts[oxCount] = new Vector4(p.x, p.y, p.z, ox);
+        oxSpeed[oxCount] = float.IsNaN(speed) ? 0f : speed;
         oxNext[oxCount] = oxHead.TryGetValue(k, out int h) ? h : -1;
         oxHead[k] = oxCount;
         oxCount++;
     }
 
-    // oxygen of blood landing at p: the nearest droplet in the air last frame (within ~35 cm)
-    private float OxAt(Vector3 p)
+    // the drop in the air last frame nearest to p (within ~35 cm), or -1
+    private int NearestAirDrop(Vector3 p)
     {
-        if (oxCount == 0 || OxStrength <= 0f) return 0f;
+        if (oxCount == 0) return -1;
         int cx = (int)MathF.Floor(p.x / OxCell), cy = (int)MathF.Floor(p.y / OxCell), cz = (int)MathF.Floor(p.z / OxCell);
-        float best = 0.35f * 0.35f, ox = 0f;
+        float best = 0.35f * 0.35f;
+        int found = -1;
         for (int dz = -1; dz <= 1; dz++)
             for (int dy = -1; dy <= 1; dy++)
                 for (int dx = -1; dx <= 1; dx++)
@@ -71,24 +76,47 @@ internal sealed partial class FlowCore
                         var q = oxPts[i];
                         float ex = q.x - p.x, ey = q.y - p.y, ez = q.z - p.z;
                         float d2 = ex * ex + ey * ey + ez * ez;
-                        if (d2 < best) { best = d2; ox = q.w; }
+                        if (d2 < best) { best = d2; found = i; }
                     }
                 }
-        return ox;
+        return found;
+    }
+
+    // oxygen of blood landing at p: the nearest droplet in the air last frame
+    private float OxAt(Vector3 p)
+    {
+        if (OxStrength <= 0f) return 0f;
+        int i = NearestAirDrop(p);
+        return i >= 0 ? oxPts[i].w : 0f;
+    }
+
+    // how fast the blood landing at p was going (m/s; 0 = not known, e.g. a body's own bleeding)
+    // Only a drop that can have just landed there counts: within the distance it covers in a frame
+    // or two, and not below it (so a body's own bleeding next to a spurt doesn't splash).
+    private float ImpactAt(Vector3 p)
+    {
+        int i = NearestAirDrop(p);
+        if (i < 0) return 0f;
+        var q = oxPts[i];
+        float v = oxSpeed[i];
+        float ex = q.x - p.x, ey = q.y - p.y, ez = q.z - p.z;
+        float reach = Math.Min(0.35f, 0.03f + v * 0.05f);
+        if (ey < -0.03f || ex * ex + ey * ey + ez * ez > reach * reach) return 0f;
+        return v;
     }
 
     // only when the flying drops aren't drawn by Sanguine (then the drawing loop fills the grid)
     private void CollectOx(BloodDroplets bd)
     {
         OxBegin();
-        if (OxStrength <= 0f) return;
         var arr = bd.drops;
         if (arr == null) return;
         int n = Math.Min(Math.Min(bd.count, arr.Length), MaxDrawnDrops);
         for (int i = 0; i < n; i++)
         {
             var d = arr[i];
-            OxAdd(d.P, d.Sat);
+            var v = d.V;
+            OxAdd(d.P, d.Sat, MathF.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
         }
     }
 

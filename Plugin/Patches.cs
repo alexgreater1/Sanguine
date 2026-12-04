@@ -16,6 +16,7 @@ internal static class Patches
     [HarmonyPrefix]
     private static void DepositPrefix(Vector3 point, Vector3 normal, Collider surface, float ml)
     {
+        long t0 = Settings.DebugLog.Value ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         try
         {
             if (normal.y >= 0.5f)
@@ -26,6 +27,11 @@ internal static class Patches
             else GameHooks.WallEnter(point, normal, surface, ml, fromPools: true);   // see GameHooks
         }
         catch (Exception e) { FlowCore.Fail("deposit hook", e); }
+        if (t0 != 0)
+        {
+            FlowCore.DepositHookTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            FlowCore.DepositHookCalls++;
+        }
     }
 
     [HarmonyPatch(typeof(BloodPools), nameof(BloodPools.Deposit))]

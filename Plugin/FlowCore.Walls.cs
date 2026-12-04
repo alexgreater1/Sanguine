@@ -101,11 +101,15 @@ internal sealed partial class FlowCore
     private const float TrackMinMl = 0.002f;                  // finer mist would not show as fluid anyway
     private const int MaxFlights = 384;
     private int wallHitsSinceLog, flightsSinceLog;
+    private static int dripsNotFollowed;
 
     internal static void TrackDrop(Vector3 pos, Vector3 vel, float ml, float sat = -1f)
     {
         if (failed || ml < TrackMinMl || float.IsNaN(ml) || launched.Count >= 512) return;
         if (!Settings.WallBlood.Value) return;
+        // a slow drip falling straight down (a body's steady bleeding) can't reach a wall or a
+        // ceiling: not followed (0.6.0: it was a ray every frame for every one of them)
+        if (vel.x * vel.x + vel.z * vel.z < 0.09f && vel.y < 0.4f) { dripsNotFollowed++; return; }
         launched.Add(new Flight { P = pos, V = vel, Ml = ml, Ox = OxOfSat(sat) });
     }
 
@@ -449,6 +453,7 @@ internal sealed partial class FlowCore
         pl.Tiles++;
         bakeQueue.Add(t);
         clearOps.Add(idx);
+        GhostRevive(t);
         ResetDrains(idx);
         for (int d = 0; d < 4; d++)
             if (wallTiles.TryGetValue((pl.Id, iu + Dx[d], iv + Dz[d]), out var nb) && nb.Nb[d ^ 1] == null)

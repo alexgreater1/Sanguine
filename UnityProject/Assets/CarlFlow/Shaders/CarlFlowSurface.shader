@@ -50,6 +50,11 @@ Shader "Hidden/CarlFlow/Surface"
         sampler2D _CFFrothTex;   // froth (oxygenated foam) fraction of the liquid
         sampler2D _CFSkinTex;    // clot skin over the liquid, 0..1
         float4 _CFSkinP;         // z = clot skin strength (0 = off)
+        sampler2D _CFTraceTex;   // most blood each cell ever held (mm), for luminol
+        sampler2D _CFLumiSpots;  // 128 x 1: xyz = where luminol was sprayed, w = when (Time.time)
+        float4 _CFLumi;          // x = sprayed spots, y = time now, z = glow strength, w = seconds it glows
+        float4 _CFSerum;         // x = serum ring strength (0 = off), y = pool age it starts at, z = age span to full
+        float4 _CFLumiMin, _CFLumiMax;   // box round every sprayed spot (+0.5 m)
         float4 _CFFrothLook;     // x = froth strength (0 = off)
         float4 _CFAtlas;         // x = atlas px, y = 1/atlas px, z = tile res, w = tiles per row
         float4 _CFLook;          // x = depth absorption /m, y = depth that reads fully wet, z = stain depth that reads fully dark
@@ -459,6 +464,63 @@ Shader "Hidden/CarlFlow/Surface"
             v.tangent = float4(1, 0, 0, 1);
         }
 
+        // How strongly luminol sprayed here glows, 0..1: each sprayed spot fades in over half a
+        // second, glows _CFLumi.w seconds, then fades over 10.
+        float LuminolAt(float3 wpos)
+        {
+            int n = (int)_CFLumi.x;
+            float g = 0;
+            [loop] for (int i = 0; i < n; i++)
+            {
+                float4 sp = tex2Dlod(_CFLumiSpots, float4((i + 0.5) / 128.0, 0.5, 0, 0));
+                float3 d = wpos - sp.xyz;
+                float d2 = dot(d, d);
+                if (d2 > 0.25) continue;
+                float age = _CFLumi.y - sp.w;
+                float life = saturate(age / 0.5) * (1.0 - saturate((age - _CFLumi.w) / 10.0));
+                g += exp(-d2 / (2.0 * 0.16 * 0.16)) * life;
+            }
+            return saturate(g * 1.3);
+        }
+
+        // Serum: as an old pool's clot pulls together it pushes out clear, straw-yellow serum,
+        // which gathers in a ring round the pool's edge. 0..1, how much of this point is serum:
+        // looks a cell and a half and three cells out for pool that has sat long enough.
+        float SerumAt(float2 tuv, float2 wp, float c, float edge)
+        {
+            if (_CFSerum.x <= 0 || OnWall() || c > edge * 4.0) return 0;
+            float Rr = _CFAtlas.z;
+            float2 cc = tuv * Rr;
+            float best = 0;
+            float reach = 0.6 + 0.4 * _CFSerum.x;
+            // bare floor away from any pool (most of every tile) leaves after 4 looks
+            if (c <= 0)
+            {
+                float far = 3.0 * reach, near = 0;
+                near = max(near, Fetch(_CFShowTex, clamp(floor(cc + float2(far, 0)), 0.0, Rr - 1.0)).r);
+                near = max(near, Fetch(_CFShowTex, clamp(floor(cc - float2(far, 0)), 0.0, Rr - 1.0)).r);
+                near = max(near, Fetch(_CFShowTex, clamp(floor(cc + float2(0, far)), 0.0, Rr - 1.0)).r);
+                near = max(near, Fetch(_CFShowTex, clamp(floor(cc - float2(0, far)), 0.0, Rr - 1.0)).r);
+                near = max(near, Fetch(_CFShowTex, clamp(floor(cc + 0.5 * far), 0.0, Rr - 1.0)).r);
+                if (near < 1e-5) return 0;
+            }
+            float ragged = 0.5 + 0.5 * Fbm(wp * 20.0 + 5.1);         // the outer edge wanders
+            [unroll] for (int sr = 0; sr < 2; sr++)
+            {
+                float rad = (sr == 0 ? 1.5 : 3.0) * reach;
+                [unroll] for (int si = 0; si < 8; si++)
+                {
+                    float a = si * 0.7854 + sr * 0.3927;
+                    float2 q = clamp(floor(cc + float2(cos(a), sin(a)) * rad), 0.0, Rr - 1.0);
+                    float dep = Fetch(_CFShowTex, q).r;
+                    float old = saturate((Fetch(_CFStateTex, q).z - _CFSerum.y) / max(_CFSerum.z, 1.0));
+                    best = max(best, old * saturate(dep / 2e-4) * (sr == 0 ? 1.0 : ragged));
+                }
+            }
+            // inside the pool it gives way to the clot within a couple of outline depths
+            return best * saturate(_CFSerum.x) * (1.0 - saturate((c - edge * 2.0) / (edge * 2.0)));
+        }
+
         // ---------------------------------------------------------------- surface
         void surf(Input IN, inout SurfaceOutput o)
         {
@@ -481,7 +543,17 @@ Shader "Hidden/CarlFlow/Surface"
             float edge = edge0 * (wallT ? WALL_EDGE : 1.0);
             // walls: a trail or a dried speck is only a cell or two wide, so its stain shows from
             // much less residue (it vanished before)
-            clip(max(c - edge, stain - STAIN_EDGE * (edge0 / EDGE) * (wallT ? 0.3 : 1.0)));
+            float bloodShows = max(c - edge, stain - STAIN_EDGE * (edge0 / EDGE) * (wallT ? 0.3 : 1.0));
+            float serumAmt = SerumAt(tuv, wp, c, edge);
+            // luminol: glows where it was sprayed AND blood has ever been (mopped clean or not)
+            float lumG = 0;
+            if (_CFLumi.x > 0 && all(IN.worldPos > _CFLumiMin.xyz) && all(IN.worldPos < _CFLumiMax.xyz))
+            {
+                float tr = saturate(Bilin(_CFTraceTex, tuv).r / 0.03);   // (bare floor never had blood: skip)
+                if (tr > 0.001) lumG = LuminolAt(IN.worldPos) * tr;
+            }
+            clip(max(bloodShows, max(serumAmt - 0.05, lumG - 0.03)));
+            bool bloodHere = bloodShows > 0;
             float bed = bed2.x;
 
             float wet = saturate(c / WET_DEPTH);
@@ -674,6 +746,41 @@ Shader "Hidden/CarlFlow/Surface"
             float see = lerp(wallT ? 0.96 : 0.92, film, wet);
             if (froth > 0.001) see = lerp(see, 1.0, froth);
             o.Alpha = saturate(_CFTint.w) * see;
+
+            // serum: clear straw-yellow plasma, faintly pink next to the clot, glossy and wet
+            if (serumAmt > 0.001)
+            {
+                float3 sc = lerp(float3(0.80, 0.60, 0.24), float3(0.74, 0.40, 0.24), 0.5 * saturate(c / max(edge * 2.0, 1e-7))) * _CFTint.x;
+                if (bloodHere)
+                {
+                    o.Albedo = lerp(o.Albedo, o.Albedo * 0.5 + sc * 0.35, 0.6 * serumAmt);
+                    o.Gloss = max(o.Gloss, _CFTint.y * 0.8 * serumAmt);
+                }
+                else
+                {
+                    o.Albedo = sc;
+                    o.Gloss = _CFTint.y * 0.9;
+                    o.Emission = 0;
+                    o.Specular = 1;
+                    o.Alpha = saturate(_CFTint.w) * 0.5 * saturate(serumAmt * 1.5);
+                }
+            }
+
+            // luminol: a grainy blue glow; on its own (blood long gone) the floor shows through it
+            if (lumG > 0.001)
+            {
+                float grain = lerp(0.55, 1.15, Fbm(wp * 55.0 + _CFLumi.y * 0.4));
+                float3 glow = float3(0.25, 0.6, 1.0) * lumG * grain * _CFLumi.z * 1.6;
+                if (bloodHere || serumAmt > 0.05) o.Emission += glow;
+                else
+                {
+                    o.Albedo = 0;
+                    o.Gloss = 0;
+                    o.Emission = glow;
+                    o.Specular = 1;
+                    o.Alpha = saturate(lumG * grain) * 0.9;
+                }
+            }
             // neighbouring tiles overlap by half a cell so no seam shows; where blood is see-through
             // that strip would be drawn twice (a faint line), so there each tile stops at its edge
             if (o.Alpha < 0.999) clip(0.0005 - max(max(-tuv.x, -tuv.y), max(tuv.x - 1.0, tuv.y - 1.0)));

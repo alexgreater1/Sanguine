@@ -60,8 +60,11 @@ internal sealed partial class FlowCore
         if (smearsBroken || !Settings.WallBlood.Value || carryK <= 0f || dt <= 1e-5f || smearParts.Count == 0) return;
         try
         {
-            foreach (var sp in smearParts)
+            int frame = Time.frameCount;
+            float dtAll = dt;
+            for (int pi = 0; pi < smearParts.Count; pi++)
             {
+                var sp = smearParts[pi];
                 var z = sp.Zone;
                 if (z == null || z.WasCollected) continue;
                 if (!limbs.TryGetValue(sp.Key, out var st))
@@ -71,6 +74,14 @@ internal sealed partial class FlowCore
                         O0 = Rnd(), O1 = Rnd(), O2 = Rnd(), O3 = Rnd(), O4 = Rnd()
                     };
                     limbs[sp.Key] = st;
+                }
+                // a clean part that isn't on a wall: every 4th frame (parts take turns), with 4
+                // frames' worth of time (0.6.0; each look is several calls into the game)
+                dt = dtAll;
+                if (st.Ml <= 0.05f && !st.OnWall)
+                {
+                    if (((frame + pi) & 3) != 0) continue;
+                    dt = dtAll * 4f;
                 }
                 float r = sp.Radius;
                 float cap = 60f * r;                                     // ml it can hold: torso ~9, hand ~3

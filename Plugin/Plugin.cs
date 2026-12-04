@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.5.9";
+    public const string Version = "0.6.1";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -48,13 +48,13 @@ internal static class Settings
 {
     public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid,
         FluidDroplets;
-    public static ConfigEntry<string> BloodColor, Footprints;
+    public static ConfigEntry<string> BloodColor, Footprints, MopKey, MopWringKey, LuminolKey;
     public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame;
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen;
+        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen, BasinFill, LuminolGlow, SerumSeparation;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -199,8 +199,13 @@ internal static class Settings
         // entry is now ignored, so the unfinished feature is off for everyone who updates.)
         CavityPooling = c.Bind("Experimental", "CavityPoolingUnfinished", false, "Being tested (rebuilt in 0.5.7 on the game's own wound craters; overlapping craters are one hollow): wounds facing up fill with blood from their own bleeding, level inside the hollow and up to its rim; it spills over the rim when full and pours out when the body is turned. Changes apply while the game is running.");
         Footprints = c.Bind("Interaction", "Footprints", "Auto", "Bloody footprints after the player steps in blood, fading over a dozen or so steps. Auto = cat paw prints when CARL Silly Cat is installed, shoe prints otherwise. Paws / Shoes = always that. Off = none. Changes apply while the game is running.");
+        MopKey = c.Bind("Mop", "MopKey", "Z", "Key that takes out the mop and puts it away (a letter A-Z, ` (backtick), Mouse4, Mouse5, or Off). Its head rests on the floor where you look; hold the left mouse button to scrub (your weapon is put out of sight and doesn't fire while the mop is out). It soaks up pools and scrubs dried blood; once soaked it smears blood around instead, drips when lifted (look up) and flings drops when swung hard. Changes apply while the game is running.");
+        MopWringKey = c.Bind("Mop", "MopWringKey", "`", "Key that wrings the mop out: everything it soaked up pours out under it. Changes apply while the game is running.");
+        LuminolKey = c.Bind("Mop", "LuminolKey", "J", "Hold this key to spray luminol where you look (a letter A-Z, ` (backtick), Mouse4, Mouse5, or Off). Where blood has ever been, the sprayed patch glows blue for about 30 seconds, even after the mop has cleaned it up. Changes apply while the game is running.");
+        LuminolGlow = c.Bind("Mop", "LuminolGlow", 1.0f, "How brightly luminol glows (0 = no glow, 3 = very bright). Changes apply while the game is running.");
         CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
         SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");
+        BasinFill = c.Bind("Interaction", "BasinFillTest", 0f, "(Test, not working well yet) Bathtubs, sinks and other basins fill up with the blood that lands in them, as a level pool that rises and spills over the rim when full. Blood landing in one counts this many times over, so a tub can visibly fill (0 = off: basins hold blood like any floor). Changes apply while the game is running.");
         MouthBlood = c.Bind("Interaction", "MouthBlood", 1.0f, "Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up, a wounded stomach or upper gut makes them vomit it; unconscious and freshly dead bodies let it run out of the mouth (0 = off, 1 = normal, up to 3 = much more). Changes apply while the game is running.");
         WallBlood = c.Bind("Walls", "WallBlood", true, "Blood that hits walls stays on them as fluid: small specks cling where they land, bigger splashes run down in streaks that thin out and stop, and blood that reaches the floor or a ledge drips down onto it. Changes apply while the game is running.");
         CeilingBlood = c.Bind("Walls", "CeilingBlood", true, "Blood thrown up onto ceilings and the undersides of things sticks there, gathers into hanging drops and drips down onto the floor. Changes apply while the game is running.");
@@ -230,6 +235,7 @@ internal static class Settings
         // The surface shader keeps the colour mostly fixed, so this is close to the on-screen colour.
         BloodColor = c.Bind("Look", "BloodColor", "#570C12", "Colour of fresh blood as #RRGGBB (like a colour picker shows it), close to how it looks on screen. Thin films, deep spots and drying blood are shaded from it. Changes apply while the game is running.");
         ClotSkin = c.Bind("Look", "ClotSkin", 1.0f, "Pools that have sat for a minute or two form a dull, wrinkled skin; anything moving through tears it, showing the wetter blood underneath, and it slowly skins over again (0 = off, 2 = strong). How soon it forms follows ClotSeconds. Changes apply while the game is running.");
+        SerumSeparation = c.Bind("Look", "SerumSeparation", 1.0f, "Old pools shrink as the clot pulls together and push out a ring of clear, straw-yellow serum round their edge, like real blood left standing (0 = off, 2 = strong). It starts once a pool has clotted (ClotSeconds) and is fully formed at about 2.5 times that. Changes apply while the game is running.");
         Reflections = c.Bind("Look", "Reflections", 1.0f, "Mirror reflections of bodies, walls and props in wet blood, found on screen (0 = off: only the room's general reflection; saves a little performance). Needs the camera's depth texture, which Sanguine turns on. Changes apply while the game is running.");
         FollowColorMod = c.Bind("Look", "FollowColorMod", true, "When CARL Blood Colors is installed, the fluid takes the blood colour picked there (presets, Rainbow, custom colours), live. Its Original preset keeps BloodColor. Changes apply while the game is running.");
         BloodOxygen = c.Bind("Look", "BloodOxygen", 1.0f, "Arterial blood (spurting from arteries, full of oxygen) is drawn a brighter scarlet, venous blood darker, in the air and in the pools it makes (0 = all the same colour, 2 = a strong difference). Fast arterial bleeding is drawn as a continuous stream. Changes apply while the game is running.");

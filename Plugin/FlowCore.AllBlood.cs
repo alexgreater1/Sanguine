@@ -313,7 +313,10 @@ internal sealed partial class FlowCore
         float film = Math.Clamp(s.Mm, 0.03f, 2f);
         float cover = Math.Clamp(float.IsNaN(s.Cover) ? 1f : s.Cover, 0.3f, 1f);
         float ml = Math.Clamp(785.4f * d * d * film * cover, 0.004f, 4f);   // pi/4 D^2 x film (mm) -> ml
-        Route(at, ml * 0.75f, 0f, Math.Clamp(d * 0.3f, cell * 0.5f, 0.06f));
+        float mainMl = ml * 0.75f;
+        float impact = ImpactAt(s.P);                              // fell from high up: it bursts
+        if (impact > 0f) mainMl -= FallSplash(at, mainMl, impact, d * 0.5f, 0f);
+        Route(at, mainMl, 0f, Math.Clamp(d * 0.3f, cell * 0.5f, 0.06f));
 
         var u = new Vector3(s.U.x, 0f, s.U.z);
         float ul = MathF.Sqrt(u.x * u.x + u.z * u.z);
