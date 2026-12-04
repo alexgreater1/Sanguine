@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.5.7";
+    public const string Version = "0.5.8";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -54,7 +54,7 @@ internal static class Settings
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed, SpatterAmount, DropletSize;
+        DryingSpeed, SpatterAmount, DropletSize, MouthBlood;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -201,6 +201,7 @@ internal static class Settings
         Footprints = c.Bind("Interaction", "Footprints", "Auto", "Bloody footprints after the player steps in blood, fading over a dozen or so steps. Auto = cat paw prints when CARL Silly Cat is installed, shoe prints otherwise. Paws / Shoes = always that. Off = none. Changes apply while the game is running.");
         CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
         SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");
+        MouthBlood = c.Bind("Interaction", "MouthBlood", 1.0f, "Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up, a wounded stomach or upper gut makes them vomit it; unconscious and freshly dead bodies let it run out of the mouth (0 = off, 1 = normal, up to 3 = much more). Changes apply while the game is running.");
         WallBlood = c.Bind("Walls", "WallBlood", true, "Blood that hits walls stays on them as fluid: small specks cling where they land, bigger splashes run down in streaks that thin out and stop, and blood that reaches the floor or a ledge drips down onto it. Changes apply while the game is running.");
         CeilingBlood = c.Bind("Walls", "CeilingBlood", true, "Blood thrown up onto ceilings and the undersides of things sticks there, gathers into hanging drops and drips down onto the floor. Changes apply while the game is running.");
         WallStick = c.Bind("Walls", "WallStick", 0.0008f, "How deep (m) blood on a wall must gather before it runs down; thinner films and small drops cling. Lower = more and longer runs, higher = blood mostly stays where it lands. Changes apply while the game is running.");

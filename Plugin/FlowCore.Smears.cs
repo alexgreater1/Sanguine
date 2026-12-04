@@ -73,7 +73,7 @@ internal sealed partial class FlowCore
                     limbs[sp.Key] = st;
                 }
                 float r = sp.Radius;
-                float cap = 25f * r;                                     // ml it can hold: torso ~4, hand ~1
+                float cap = 60f * r;                                     // ml it can hold: torso ~9, hand ~3
                 var rb = z.Body;
                 Vector3 c = rb != null ? rb.position : z.transform.position;
 
@@ -84,7 +84,7 @@ internal sealed partial class FlowCore
                     var b = bleeds[k];
                     if (now - b.w > 2f || b.w <= 0f) continue;
                     float dx = b.x - c.x, dy = b.y - c.y, dz = b.z - c.z;
-                    if (dx * dx + dy * dy + dz * dz < reach * reach) { st.Ml = Math.Min(cap, st.Ml + 1.2f * carryK * dt); break; }
+                    if (dx * dx + dy * dy + dz * dz < reach * reach) { st.Ml = Math.Min(cap, st.Ml + 3f * carryK * dt); break; }
                 }
 
                 // what it is touching (the game tracks this per body part)
@@ -105,7 +105,7 @@ internal sealed partial class FlowCore
                 {
                     var t = FindNear(Cell(cp.x), Cell(cp.z), cp.y, 0.3f);
                     if (t != null && t.Ready && !t.IsWall && WetAt(t, cp) > 0.0003f)
-                        st.Ml = Math.Min(cap, st.Ml + 2.5f * carryK * dt);
+                        st.Ml = Math.Min(cap, st.Ml + 6f * carryK * dt);
                 }
 
                 // a bloody part against a wall the game hasn't reported: look for one beside it
@@ -145,12 +145,18 @@ internal sealed partial class FlowCore
                     float moved = MathF.Sqrt(along * along + up * up);
                     if (moved > 0.004f && moved < 0.5f && st.Ml > 0.02f)
                     {
-                        float give = st.Ml * (1f - MathF.Exp(-moved / 0.6f));   // runs out over about a metre
                         float du = along / moved, dv = up / moved;
                         // across the direction of motion, in the wall's plane
                         float au = -dv, av = du;
                         int lines = Math.Clamp(2 + (int)(r / 0.04f), 2, 5);
-                        float sigma = Math.Clamp(r * 0.11f, cell * 0.45f, 0.012f);
+                        float sigma = Math.Clamp(r * 0.07f, cell * 0.45f, 0.008f);
+                        // runs out over half a metre or so, but each streak is laid at least ~0.5 mm
+                        // thick while there is blood for it (the heavier ones run down in drips)
+                        float give = st.Ml * (1f - MathF.Exp(-moved / 0.35f));
+                        float film = 0.0005f * Math.Min(carryK, 2f);
+                        float need = lines * film * (2f * MathF.PI * sigma * sigma + moved * 2.5066f * sigma) * 1e6f
+                                     / Math.Max(0.1f, Settings.VolumeScale.Value);
+                        give = Math.Min(st.Ml, Math.Max(give, need));
                         for (int j = 0; j < lines; j++)
                         {
                             float o = (j == 0 ? st.O0 : j == 1 ? st.O1 : j == 2 ? st.O2 : j == 3 ? st.O3 : st.O4) * r * 0.75f;
@@ -164,7 +170,7 @@ internal sealed partial class FlowCore
                 else if (st.Ml > 0.05f)
                 {
                     // just hit the wall: a blotch where it pressed against it
-                    float blot = st.Ml * 0.15f;
+                    float blot = st.Ml * 0.3f;
                     RouteWall(pl, cp, blot);
                     st.Ml -= blot;
                     wallSmearsSinceLog++;

@@ -80,6 +80,10 @@ internal static class SanguineMenu
             Switch(hud, body, "Blood on ceilings", Settings.CeilingBlood, "Sticks, gathers into drops and drips down");
             Switch(hud, body, "Splashes", Settings.Splashes, "Hits into pools throw droplets out");
             Choice(hud, body, "Footprints", Settings.Footprints, PrintChoices, "Auto: cat paws with CARL Silly Cat, shoes otherwise");
+            Number(hud, body, "Smears", Settings.SmearCarry, 0f, 3f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}x",
+                   "How much blood bodies drag along and smear on floors and walls");
+            Number(hud, body, "Coughing / vomiting blood", Settings.MouthBlood, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x",
+                   "Lung and airway wounds cough blood up, stomach and upper gut wounds vomit it");
             Switch(hud, body, "Pools in wounds (test)", Settings.CavityPooling, "Wounds facing up fill with blood and spill over. Still being tested");
         }
 

@@ -177,6 +177,8 @@ internal static class GameHooks
     private static bool BodyPutPrefix(BodyBlood __instance, Vector3 p, float ml)
     {
         if (broken) return true;
+        try { FlowCore.NoteBleeding(p); }                 // body parts near it get bloody (smears)
+        catch { /* never disturb the game's bleeding */ }
         try { return !FlowCore.OnBodyPut(__instance, p, ml); }
         catch { return true; }
     }

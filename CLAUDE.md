@@ -46,7 +46,10 @@ The game renders in GAMMA colour space.
   `AllBloodFluid` hides the World batches (forceRenderingOff) and feeds what the fluid doesn't already get:
   `LabEffects.Mist`/`MistAt` (own rays; misses fall to the floor), smears via `BloodShapes.Smear` (every smear
   piece; floor checked by a ray; not inside `LabEffects.Wipe`, which redraws old marks; ml/s budget) and
-  `LabEffects.SmearEnd` (floors only), others' `Footprint`s (Sanguine prints), drop landings the game only
+  `LabEffects.SmearEnd`; upright pieces go to the WALL fluid (0.5.8: `LayWallSmear`, wall found by a ray each way
+  along the piece's normal, `WallBehind`). The game's smear film is 0.002-0.006 mm, so `SmearFilm` lays it
+  x100 on floors (0.2-1 mm) and x150 on walls (0.45-1.5 mm, enough to run past WallStick), x SmearCarry;
+  budgets 40 ml + 20 ml/s, floors and walls each. Others' `Footprint`s (Sanguine prints), drop landings the game only
   paints (`LabEffects.LandOn` -> `BloodShapes.Splat`, framed by `MarkBuilder.Origin/Normal/U`), `LabEffects.Deposit`
   floor calls that never reach `BloodPools.Deposit`, and body prints (`LabEffects.Print`). Floor blood already
   fed this frame near the same spot is skipped (`GameHooks.NoteFloorFed`/`FedNear`). `SpatterAmount` scales
@@ -78,12 +81,13 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
    `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
-   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BodyBlood.Put` (wound pools; parameter
-   names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above).
+   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BodyBlood.Put` (wound pools and
+   bloody limbs for smears; parameter names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above).
    A hook whose method gained a by-ref game-struct parameter is refused (warning in the log), not a crash.
 4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
    Pelvis, Chest, Head, Injuries), `HitZone` (Region, Body, Blood = BloodContact: Touching,
-   Point, Normal, Surface), `HumanoidInjuries` (lungHit, airwayHit, BlastLung), `BloodDroplets.Kind`
+   Point, Normal, Surface), `HumanoidInjuries` (lungHit, airwayHit, BlastLung, gutSev + static GStomach/GBowelUpper, Rhythm),
+   `ActiveHumanoid` (RagdollBody.Motor: Mouth978, Conscious), `BloodDroplets.Kind`
    and BodyLayer/PlayerLayer, `LabEffects.Live/Pools/Droplets/canvas/speckles`, `BloodCanvas.all`
    (`Batch.World/Renderer`), `LabPlayer` (Session.Player, mine, StepGrounded, WalkVelocity).
    Use `tools/ifacedump` to see the new shapes.
@@ -166,6 +170,27 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    the edge is sharp and the rest solid. Owner confirmed (pools fill and look right); 0.5.7 pushed public, the
    feature still off by default as "Pools in wounds (test)". Game also has an anatomy model
    (HumanoidTissue.anatCavC/anatCavS = cavity ellipsoids, anatPx voxel organs, OrganXRay) if hollows aren't enough.
+10. 0.5.8: blood from the mouth + thicker, runny wall smears. Waiting for the owner's test.
+   Mouth (FlowCore.Mouth.cs, setting MouthBlood 0..3, menu "Coughing / vomiting blood"): bodies polled 4x/s;
+   cough strength = LungDamage (lungHit / airwayHit / BlastLung), vomit strength from `gutSev[GStomach]`
+   (upper gut `GBowelUpper` half); alive = !Dead && `Rhythm != Asystole`, awake = `Motor.Conscious`. Awake: cough
+   fits (spray + heavy drops, frothy via cough spots in FrothAt) and heaves (0.6-1.3 s gushes of 15-75 ml as Spurt
+   drops); unconscious / dead for 45 s: dribbles; face up (head forward.y > 0.55): out of a mouth corner.
+   Drops start at `ActiveHumanoid.Mouth978` + forward 3 cm, launched with source = body Id, part -1
+   (Droplets.Launch's new source arg) and followed for wall hits (TrackDrop). gutSev's scale is unknown:
+   DebugLog logs the first 6 bodies' readings ("body N brings blood up: ..."); status line "mouths: ...".
+   Smears: the log showed Sanguine's own wall smears never fired (touching walls ~1000 / 5 s, wall smears 0:
+   parts were never bloody). Now `BodyBlood.Put` also calls NoteBleeding, limbs hold 60 x r ml (was 25),
+   soak 3 / 6 ml/s, wall streaks at least 0.5 mm thick while blood lasts; game wall smear pieces feed the
+   wall fluid (above); floor drag smears hold 10 (was 6) and pick up 1.5x. Menu row "Smears" = SmearCarry.
+   Unknown: whether the game's own wall smear decals are in World batches (hidden) or still show.
+   Owner's test: organs fixed (Blood Colors), vomiting works, but coughing never happened and vomiting stopped
+   after once (log: lung-hit body "conscious True" at first, then coughs 0 / dribbles only: the game marks hurt
+   bodies unconscious within seconds). Now coughs/heaves need only alive (unconscious: 0.65x force, 1.5x pauses);
+   state changes logged ("body N now conscious/unconscious/dead"). Face-up heaves spurt UP (75%, 1.6-3 m/s from
+   6 cm above the lips) and rain round the head. Sound: the game's `LabEffects.spurt988` clips (fallback drop988)
+   via `PlayDetail989(clip, at, vol, pitch, 15)` every ~0.35 s of a heave (csproj now references
+   UnityEngine.AudioModule); status line "sounds N".
 Next (owner's order, when they're back):
 - Lag: owner found it is mostly there while the CARL that made the blood is still on the map; deleting him
   removes most of it, however much blood there is. So it's per-body work, not the fluid: suspects are

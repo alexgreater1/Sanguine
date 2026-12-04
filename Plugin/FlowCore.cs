@@ -460,13 +460,14 @@ internal sealed partial class FlowCore
             Spatter(at, d.w, f);
         }
         ProcessAllBlood();                                    // mist, body smears, others' footprints
-        bool needBodies = Settings.LungFroth.Value > 0f || Settings.CavityPooling.Value || Settings.HideGamePools.Value;
+        bool needBodies = Settings.LungFroth.Value > 0f || Settings.CavityPooling.Value || Settings.HideGamePools.Value || Settings.MouthBlood.Value > 0f;
         if (needBodies) { ListBodies(Time.time); RefreshPartPositions(Time.time); }
         GatherPushers(Time.deltaTime);
         ProcessBulletHits();
         UpdateWallSmears(Time.deltaTime, Time.time);
         UpdateFootprints(Time.time);
         UpdateCavities(Time.deltaTime);
+        UpdateMouthBlood(Time.deltaTime, Time.time);          // coughing / vomiting blood
         ClearDeposits();
 
         BakeStep();
@@ -480,11 +481,12 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {WoundStatus()}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {WoundStatus()}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0;
             ResetWoundCounters();
+            ResetMouthCounters();
             dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingDripsSinceLog = 0;
             drippedMlSinceLog = 0f;
             Droplets.Launched = 0;
@@ -682,6 +684,7 @@ internal sealed partial class FlowCore
         drains.Clear();
         flights.Clear();
         launched.Clear();
+        mouths.Clear();
         limbs.Clear();
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
@@ -1683,10 +1686,10 @@ internal sealed partial class FlowCore
                             cs.O2 = (float)rng.NextDouble() * 2f - 1f; cs.O3 = (float)rng.NextDouble() * 2f - 1f;
                         }
                         // the player tramples through: picks up more and drags it much further
-                        float cap = 6f * Math.Clamp(radius / 0.1f, 0.3f, 2f) * (isPlayer ? 2f : 1f);
+                        float cap = 10f * Math.Clamp(radius / 0.1f, 0.3f, 2f) * (isPlayer ? 2f : 1f);
                         float runOut = isPlayer ? 1.5f : 0.45f;            // metres to give most of it back
                         if (wetHere > 0.0002f)
-                            cs.Ml = Math.Min(cap, cs.Ml + (0.4f + speed) * 1.2f * carryK * dt * (isPlayer ? 2f : 1f));
+                            cs.Ml = Math.Min(cap, cs.Ml + (0.4f + speed) * 1.8f * carryK * dt * (isPlayer ? 2f : 1f));
                         float moved = (here - before).magnitude;
                         if (speed > 0.12f && moved > 0.002f && cs.Ml > 0.005f)
                         {
@@ -1824,7 +1827,7 @@ internal sealed partial class FlowCore
             best = Math.Max(best, Near(fb.Chest, 0.45f) * fb.Strength);
             best = Math.Max(best, Near(fb.Head, 0.35f) * fb.Strength * 0.9f);
         }
-        return best;
+        return Math.Max(best, CoughFrothAt(p));                // coughed up, wherever it landed
 
         float Near(Vector3 src, float r)
         {

@@ -103,7 +103,9 @@ internal static class Droplets
 
     /// Throws one droplet. Returns false if it could not (then place the blood directly).
     /// volumeMl: how much blood it carries (default: a sphere of that diameter, in the game's units).
-    internal static bool Launch(Vector3 pos, Vector3 vel, float diameter, BloodDroplets.Kind prefer, float volumeMl = -1f)
+    /// source: the body it comes from (its Id), as the game passes for a wound's droplets; then not
+    /// tied to any body part (part -1). Default: the values the game last used for that kind.
+    internal static bool Launch(Vector3 pos, Vector3 vel, float diameter, BloodDroplets.Kind prefer, float volumeMl = -1f, int source = int.MinValue)
     {
         if (!Available) return false;
         int k = (int)prefer;
@@ -122,7 +124,9 @@ internal static class Droplets
         own = true;
         try
         {
-            bool ok = drops.Emit(pos, vel, diameter, vol, (BloodDroplets.Kind)(byte)k, r.Source, r.Life, r.Ahead, r.Sat, r.Tag, r.Part);
+            bool own1 = source != int.MinValue;
+            bool ok = drops.Emit(pos, vel, diameter, vol, (BloodDroplets.Kind)(byte)k, own1 ? source : r.Source, r.Life, r.Ahead, r.Sat, r.Tag,
+                                 own1 ? (sbyte)-1 : r.Part);
             if (ok) Launched++;
             return ok;
         }

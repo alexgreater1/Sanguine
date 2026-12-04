@@ -20,7 +20,7 @@ drawn like the game's own settings:
   stains beside the fluid), *Blood style* (Realistic, Runny, Syrupy, Jelly, Never dries, Blood bath,
   Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
   *Splatter*, *Spatter* (how big and splashy drop splats and mist are), blood on walls and ceilings,
-  *Splashes*, *Footprints*, *Pools in wounds (test)*.
+  *Splashes*, *Footprints*, *Smears*, *Coughing / vomiting blood*, *Pools in wounds (test)*.
 * **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Fluid droplets*
   (blood in the air drawn as the same fluid), *Droplet size*, *Reflections*,
   and a button that resets every Sanguine setting.
@@ -81,6 +81,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever; 1 = about 3 minutes, 10 = about 20 seconds) |
 | `Gravity` | The fluid's gravity (9.81 = real; lower for slow, creeping runs) |
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
+| `MouthBlood` | Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up (frothy), a wounded stomach or upper gut makes them vomit it in gushes; unconscious and freshly dead bodies let it run out of the mouth (0 = off, up to 3) |
 | `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools, also drawn taller) |
 | `BakeRaysPerFrame` | Physics queries per frame for scanning the floor under newly wetted spots (open floor is scanned coarse and filled in, so new spots go live within a frame or two) |
 | `CavityPoolingUnfinished`, `CavitySize` | Being tested, off by default: open wounds facing up fill with the body's own bleeding, standing level inside the hollow the game cut, up to its rim; they spill over the rim's lowest point when full and pour out when the body is turned. `CavitySize`: how much they hold (lower = they fill to the rim with less blood) |
@@ -100,7 +101,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `SplatterVariation` | Random drop sizes and satellite droplets (0 = drops exactly as the game reports them) |
 | `FluidDroplets`, `DropletSize` | While all blood is fluid, blood flying through the air is drawn as the same fluid as the pools (glossy beads stretched along their motion) instead of the game's droplet particles; how big, as a multiple of their real size (default 2) |
 | `Ripples`, `EdgeDetail` | Soft ripples across pools; how splashy and scalloped pool edges are |
-| `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and pick it up and smear it in streaks (on floors, and on walls when a bloody body slides against or slumps down one) |
+| `DragPush`, `SmearCarry` | How much moving bodies and props push blood, and how thick the smears are: blood picked up and smeared in streaks on floors, the game's own smears of dragged bodies, and smears on walls when a bloody body slides against or slumps down one (thick enough there to run down in drips) |
 | `Splashes`, `FlyingDroplets` | Impacts into pools throw droplets; use the game's own airborne droplets for them |
 | `DebugLog` | Logs deposits, tiles and sim steps every 5 s |
 
@@ -131,8 +132,8 @@ menu writes to the same file.
   decal meshes. With `AllBloodFluid` on, the batches on the level are hidden (those on bodies and props stay),
   and the blood the fluid doesn't already get is fed into it: drops the game only paints where they land become
   splats with spray thrown around them, mist is sprayed as fine specks (rays that hit nothing fall to the floor),
-  bloody bodies pressed or dragged on floors leave prints and smeared bands, and other characters' footprints
-  become Sanguine's prints.
+  bloody bodies pressed or dragged on floors leave prints and smeared bands, bodies sliding along walls leave
+  smears in the wall's fluid that run down, and other characters' footprints become Sanguine's prints.
 * **Menu:** the rows in Settings → Gore are the game's own widgets, drawn from a hook on its Gore tab.
 
 ## Not in this version yet
