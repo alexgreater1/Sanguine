@@ -65,7 +65,7 @@ internal static class Droplets
         catch { /* never disturb the game's own droplets */ }
         try
         {
-            FlowCore.TrackDrop(position, velocity, volume);   // to catch it if it hits a wall
+            FlowCore.TrackDrop(position, velocity, volume, sat);   // to catch it if it hits a wall
             FlowCore.NoteBleeding(position);                  // body parts near a bleeding wound get bloody
         }
         catch { /* never disturb the game's own droplets */ }
@@ -125,8 +125,10 @@ internal static class Droplets
         try
         {
             bool own1 = source != int.MinValue;
+            // part -1 always (0.5.9): Sanguine's own drops (drips off edges, ceilings, mouths) are
+            // never a wound's, so they never join a wound's stream (FlowCore.Drops.cs)
             bool ok = drops.Emit(pos, vel, diameter, vol, (BloodDroplets.Kind)(byte)k, own1 ? source : r.Source, r.Life, r.Ahead, r.Sat, r.Tag,
-                                 own1 ? (sbyte)-1 : r.Part);
+                                 (sbyte)-1);
             if (ok) Launched++;
             return ok;
         }

@@ -88,24 +88,25 @@ internal sealed partial class FlowCore
     private struct Drain { public int Tile, Block, Cell; public float Ml; }
     private readonly List<Drain> drains = new();
     private int dripsSinceLog, spillsSinceLog, faceSpillsSinceLog;
+    private int edgeDripsLogged, wallHitsLogged;                  // DebugLog: the first few of each
     private float drippedMlSinceLog;
     private const float LedgeDrop = 0.04f;          // as LEDGE in the sim shader: a sheer drop between two cells
 
     // The game paints droplets that hit walls itself and (almost) never reports them as deposits,
     // so CarlFlow follows each sizeable droplet the game throws (it sees every launch through the
     // Emit hook) and catches where it hits a wall. Floors still come from the game's deposits.
-    private struct Flight { public Vector3 P, V; public float Ml, Age, Froth; }
+    private struct Flight { public Vector3 P, V; public float Ml, Age, Froth, Ox; }
     private static readonly List<Flight> launched = new();   // from the Emit hook, picked up next update
     private readonly List<Flight> flights = new();
     private const float TrackMinMl = 0.002f;                  // finer mist would not show as fluid anyway
     private const int MaxFlights = 384;
     private int wallHitsSinceLog, flightsSinceLog;
 
-    internal static void TrackDrop(Vector3 pos, Vector3 vel, float ml)
+    internal static void TrackDrop(Vector3 pos, Vector3 vel, float ml, float sat = -1f)
     {
         if (failed || ml < TrackMinMl || float.IsNaN(ml) || launched.Count >= 512) return;
         if (!Settings.WallBlood.Value) return;
-        launched.Add(new Flight { P = pos, V = vel, Ml = ml });
+        launched.Add(new Flight { P = pos, V = vel, Ml = ml, Ox = OxOfSat(sat) });
     }
 
     // as QueueDeposit: no wall blood on bodies, the player, or anything that moves
@@ -137,7 +138,7 @@ internal sealed partial class FlowCore
         }
         if (flights.Count == 0 || dt <= 1e-5f) return;
         dt = Math.Min(dt, 0.05f);
-        int mask = ~(1 << 2);
+        int mask = ~(1 << 2) & GameBloodMask;
         int player = BloodDroplets.PlayerLayer, body = BloodDroplets.BodyLayer;
         if (player > 0) mask &= ~(1 << player);
         // just after launch a droplet is still leaving the body it came from (the game lets it
@@ -163,7 +164,17 @@ internal sealed partial class FlowCore
                     depositsSeen++;
                     wallDepositsSeen++;
                     wallHitsSinceLog++;
+                    if (Settings.DebugLog.Value && wallHitsLogged < 8)
+                    {
+                        wallHitsLogged++;
+                        string cn = "?"; int cl = -1;
+                        try { var go = hit.collider.gameObject; cn = go.name; cl = go.layer; } catch { }
+                        Plugin.L.LogInfo($"Sanguine: droplet hit a wall at ({hit.point.x:0.##}, {hit.point.y:0.##}, {hit.point.z:0.##}), " +
+                                         $"facing ({n.x:0.##}, {n.y:0.##}, {n.z:0.##}): '{cn}', layer {cl} {LayerMask.LayerToName(cl)}");
+                    }
+                    splatOx = f.Ox;
                     SpatterWall(hit.point, n, f.Ml, new Vector3(f.V.x, vy, f.V.z), f.Froth);   // knows how it hit
+                    splatOx = 0f;
                 }
             }
             if (done)
@@ -783,6 +794,12 @@ internal sealed partial class FlowCore
         }
         float d = Math.Clamp(MathF.Cbrt(6f * ml * 1e-6f / MathF.PI), 0.0015f, 0.006f);
         var v = new Vector3(away.x * 0.05f, away.y * 0.05f - 0.05f, away.z * 0.05f);
+        if (Settings.DebugLog.Value && edgeDripsLogged < 6 && (!below || at.y - hit.point.y > 0.3f))
+        {
+            edgeDripsLogged++;
+            Plugin.L.LogInfo($"Sanguine: drip off an edge at ({at.x:0.##}, {at.y:0.##}, {at.z:0.##}), " +
+                             (below ? $"{at.y - hit.point.y:0.##} m above the floor" : "nothing below"));
+        }
         if (FlyBudget() && Droplets.Launch(at, v, d, BloodDroplets.Kind.Drip, ml)) return;
         if (below) Route(hit.point, ml);
     }

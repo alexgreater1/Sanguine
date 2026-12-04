@@ -17,13 +17,25 @@ Shader "Hidden/CarlFlow/Drops"
 
         float4 _CFColor;   // blood colour, in the shader's colour space
         float4 _CFTint;    // x = brightness, y = shine
+        float _CFOx;       // how strongly arterial / venous blood differ (0 = off)
 
-        struct Input { float2 corner; };
+        // uv2.x (0.5.9): the drop's oxygen, -1 venous .. +1 arterial (the same look as the pools)
+        struct Input { float2 corner; float ox; };
+
+        float3 Oxygenated(float3 col, float ox)
+        {
+            ox = clamp(ox, -1.5, 1.5);
+            float red = saturate((col.r - max(col.g, col.b)) * 3.0);
+            float3 art = col * lerp(float3(1.4, 1.4, 1.4), float3(1.45, 1.6, 1.3), red);
+            float3 ven = col * lerp(float3(0.6, 0.6, 0.6), float3(0.58, 0.5, 0.66), red);
+            return ox >= 0 ? lerp(col, saturate(art), ox * 0.65) : lerp(col, ven, -ox * 0.65);
+        }
 
         void vert(inout appdata_full v, out Input o)
         {
             UNITY_INITIALIZE_OUTPUT(Input, o);
             o.corner = v.texcoord.xy;
+            o.ox = v.texcoord1.x;
         }
 
         half4 LightingBlood(SurfaceOutput s, half3 viewDir, UnityGI gi)
@@ -64,7 +76,7 @@ Shader "Hidden/CarlFlow/Drops"
             clip(1.0 - r2);                                        // round it off
             // tangent space: x along the drop's motion, y across it, z towards the camera
             o.Normal = normalize(float3(c * 0.95, sqrt(saturate(1.0 - r2)) + 0.05));
-            o.Albedo = _CFColor.rgb * _CFTint.x;
+            o.Albedo = Oxygenated(_CFColor.rgb, IN.ox * _CFOx) * _CFTint.x;
             o.Specular = 0.6;
             o.Gloss = _CFTint.y;
             o.Alpha = 1;

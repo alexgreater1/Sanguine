@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.5.8";
+    public const string Version = "0.5.9";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -54,7 +54,7 @@ internal static class Settings
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed, SpatterAmount, DropletSize, MouthBlood;
+        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -232,6 +232,7 @@ internal static class Settings
         ClotSkin = c.Bind("Look", "ClotSkin", 1.0f, "Pools that have sat for a minute or two form a dull, wrinkled skin; anything moving through tears it, showing the wetter blood underneath, and it slowly skins over again (0 = off, 2 = strong). How soon it forms follows ClotSeconds. Changes apply while the game is running.");
         Reflections = c.Bind("Look", "Reflections", 1.0f, "Mirror reflections of bodies, walls and props in wet blood, found on screen (0 = off: only the room's general reflection; saves a little performance). Needs the camera's depth texture, which Sanguine turns on. Changes apply while the game is running.");
         FollowColorMod = c.Bind("Look", "FollowColorMod", true, "When CARL Blood Colors is installed, the fluid takes the blood colour picked there (presets, Rainbow, custom colours), live. Its Original preset keeps BloodColor. Changes apply while the game is running.");
+        BloodOxygen = c.Bind("Look", "BloodOxygen", 1.0f, "Arterial blood (spurting from arteries, full of oxygen) is drawn a brighter scarlet, venous blood darker, in the air and in the pools it makes (0 = all the same colour, 2 = a strong difference). Fast arterial bleeding is drawn as a continuous stream. Changes apply while the game is running.");
         LungFroth = c.Bind("Look", "LungFroth", 1.0f, "Frothy, pink oxygenated blood from lung and airway wounds (0 = off, 2 = very foamy). Changes apply while the game is running.");
         Ripples = c.Bind("Look", "Ripples", 1.0f, "Soft ripples across pools when drops land or things move through them (0 = still surface, 2 = strong). Changes apply while the game is running.");
         EdgeDetail = c.Bind("Look", "EdgeDetail", 1.0f, "How splashy and scalloped pool edges are (0 = smooth outlines). Changes apply while the game is running.");

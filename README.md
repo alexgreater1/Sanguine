@@ -21,7 +21,7 @@ drawn like the game's own settings:
   Low gravity), *Thickness* (water to jelly), *Amount*, *Pool height*, *Drying speed*, *Gravity*,
   *Splatter*, *Spatter* (how big and splashy drop splats and mist are), blood on walls and ceilings,
   *Splashes*, *Footprints*, *Smears*, *Coughing / vomiting blood*, *Pools in wounds (test)*.
-* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Lung froth*, *Fluid droplets*
+* **Sanguine: look**: *Shine*, *Brightness*, *Clot skin*, *Tendrils*, *Arterial / venous colour*, *Lung froth*, *Fluid droplets*
   (blood in the air drawn as the same fluid), *Droplet size*, *Reflections*,
   and a button that resets every Sanguine setting.
 
@@ -81,6 +81,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever; 1 = about 3 minutes, 10 = about 20 seconds) |
 | `Gravity` | The fluid's gravity (9.81 = real; lower for slow, creeping runs) |
 | `LungFroth` | Frothy pink oxygenated blood from lung and airway wounds |
+| `BloodOxygen` | Arterial blood (from arteries, full of oxygen) is a brighter scarlet and venous blood darker, in the air and in the pools it makes; fast arterial bleeding is drawn as a continuous stream (0 = all one colour, up to 2) |
 | `MouthBlood` | Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up (frothy), a wounded stomach or upper gut makes them vomit it in gushes; unconscious and freshly dead bodies let it run out of the mouth (0 = off, up to 3) |
 | `SpreadDepth` | How deep a pool's edge must be to creep onto dry floor (higher = smaller, thicker pools, also drawn taller) |
 | `BakeRaysPerFrame` | Physics queries per frame for scanning the floor under newly wetted spots (open floor is scanned coarse and filled in, so new spots go live within a frame or two) |

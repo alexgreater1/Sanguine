@@ -268,8 +268,9 @@ internal sealed partial class FlowCore
             showRT = MakeRT(A, A, RenderTextureFormat.RGFloat, FilterMode.Point, "CarlFlowShow");   // r = depth, g = residue
             wCur = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowWaveA");      // visual ripples
             wNext = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowWaveB");
-            frCur = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothA");      // lung froth
-            frNext = MakeRT(A, A, RenderTextureFormat.RHalf, FilterMode.Point, "CarlFlowFrothB");
+            // r = lung froth, g = oxygen (-1 venous .. +1 arterial)
+            frCur = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowFrothA");
+            frNext = MakeRT(A, A, RenderTextureFormat.RGHalf, FilterMode.Point, "CarlFlowFrothB");
             // clot skin 0..1, full float: it grows by ~1e-4 a step, which half floats round away
             // once it passes ~0.13 (the skin stalled there and barely showed)
             skCur = MakeRT(A, A, RenderTextureFormat.RFloat, FilterMode.Point, "CarlFlowSkinA");
@@ -443,6 +444,7 @@ internal sealed partial class FlowCore
             return;
         }
         if (fx.Pointer != lastFx) { ClearAll(); lastFx = fx.Pointer; ComputeBakeMask(); DrawAfterGameBlood(); ResetGameMarks(); }
+        FollowGameBloodMask(fx);
         if (clearRequested) { clearRequested = false; ClearAll(); }
 
         if (Settings.HideGamePools.Value) SetGamePoolsHidden(fx, true);
@@ -456,9 +458,11 @@ internal sealed partial class FlowCore
             var at = new Vector3(d.x, d.y, d.z);
             var n = i < depositNormals.Count ? depositNormals[i] : new Vector3(0, 1, 0);
             float f = froth ? FrothFor(at) : 0f;
+            splatOx = OxAt(at);                               // arterial / venous, from the drops that were here
             if (n.y < 0.5f) { SpatterWall(at, n, d.w, default, f); continue; }
             Spatter(at, d.w, f);
         }
+        splatOx = 0f;
         ProcessAllBlood();                                    // mist, body smears, others' footprints
         bool needBodies = Settings.LungFroth.Value > 0f || Settings.CavityPooling.Value || Settings.HideGamePools.Value || Settings.MouthBlood.Value > 0f;
         if (needBodies) { ListBodies(Time.time); RefreshPartPositions(Time.time); }
@@ -481,7 +485,7 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {WoundStatus()}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog}, splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0;
@@ -500,7 +504,28 @@ internal sealed partial class FlowCore
         int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
         if (body > 0) mask &= ~(1 << body);
         if (player > 0) mask &= ~(1 << player);
-        bakeMask = mask;
+        bakeMask = mask & GameBloodMask;
+    }
+
+    // The layers the game's own blood droplets land on (BloodDroplets.mask; all until it is
+    // known). Sanguine's rays use only these too, so blood never sticks to what the game's blood
+    // passes through, such as invisible barriers round a platform (0.5.9: blood hung in the air there).
+    internal static int GameBloodMask = ~0;
+
+    private void FollowGameBloodMask(LabEffects fx)
+    {
+        int gm;
+        try { var dd = fx.Droplets; gm = dd != null ? dd.mask : 0; } catch { return; }
+        if (gm == 0 || gm == GameBloodMask) return;
+        GameBloodMask = gm;
+        ComputeBakeMask();
+        if (Settings.DebugLog.Value)
+        {
+            var names = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < 32; i++)
+                if ((gm & (1 << i)) == 0) { string n = LayerMask.LayerToName(i); if (!string.IsNullOrEmpty(n)) names.Add($"{i} {n}"); }
+            Plugin.L.LogInfo($"Sanguine: the game's blood lands on layers 0x{gm:X8}; Sanguine skips the others too ({string.Join(", ", names)})");
+        }
     }
 
     // Draw pools right after the game's blood marks (spatter, speckles), so a pool covers the
@@ -694,7 +719,7 @@ internal sealed partial class FlowCore
         clearOps.Clear();
         splatA.Clear();
         splatB.Clear();
-        frothActive = false;
+        frothActive = oxActive = false;
         readEpoch++;                                          // GPU reads still on their way are of the old level
         ClearDeposits();
         bedOps.Clear();
@@ -882,7 +907,7 @@ internal sealed partial class FlowCore
             ez = tz * R + t.LocalV(e) / cell;
         }
         splatA.Add(new Vector4(cx, cz, sigPx, amp));
-        splatB.Add(new Vector4(t.Index, Math.Clamp(froth, 0f, 1f), ex, ez));
+        splatB.Add(new Vector4(t.Index, PackFrothOx(froth), ex, ez));
         if (froth > 0.01f) frothActive = true;
     }
 
@@ -1499,8 +1524,8 @@ internal sealed partial class FlowCore
                 (wCur, wNext) = (wNext, wCur);
             }
 
-            // lung froth, carried along by this step's flow (only once any froth has been spilled)
-            if (frothActive)
+            // lung froth and oxygen, carried along by this step's flow (only once any has been spilled)
+            if (frothActive || oxActive)
             {
                 Shader.SetGlobalTexture(Id("_CFFlux"), fNext);
                 Shader.SetGlobalTexture(Id("_CFFroth"), frCur);
@@ -1540,7 +1565,9 @@ internal sealed partial class FlowCore
         Shader.SetGlobalTexture(Id("_CFWaveTex"), wCur);
         Shader.SetGlobalTexture(Id("_CFFrothTex"), frCur);
         Shader.SetGlobalTexture(Id("_CFSkinTex"), skCur);
-        Shader.SetGlobalVector(Id("_CFFrothLook"), new Vector4(frothActive ? Math.Clamp(Settings.LungFroth.Value, 0f, 2f) : 0f, 0, 0, 0));
+        Shader.SetGlobalVector(Id("_CFFrothLook"), new Vector4(frothActive ? Math.Clamp(Settings.LungFroth.Value, 0f, 2f) : 0f,
+                                                                       oxActive ? OxStrength : 0f, 0, 0));
+        Shader.SetGlobalFloat(Id("_CFOx"), OxStrength);
 
         // coarse wetness map for the CPU (splashes only in pools; smears pick up blood); not
         // drawn again while the last one is still on its way back

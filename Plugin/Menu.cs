@@ -94,6 +94,8 @@ internal static class SanguineMenu
             Number(hud, body, "Brightness", Settings.Brightness, 0.3f, 2f, 0.05f, v => $"{v:0.00}x", "Lower: darker blood");
             Number(hud, body, "Clot skin", Settings.ClotSkin, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools sitting ~30-70 s (sooner with faster drying) skin over; it tears when disturbed");
             Number(hud, body, "Tendrils", Settings.PoolTendrils, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%", "Spreading pools reach out in tendrils instead of circles");
+            Number(hud, body, "Arterial / venous colour", Settings.BloodOxygen, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}",
+                   "Arterial blood brighter scarlet, venous darker");
             Number(hud, body, "Lung froth", Settings.LungFroth, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pink froth from lung and airway wounds (chest shots)");
             Switch(hud, body, "Fluid droplets", Settings.FluidDroplets,
                    FlowCore.AllBloodActive ? "Blood in the air drawn as the same fluid as the pools" : "Works while all blood is fluid");

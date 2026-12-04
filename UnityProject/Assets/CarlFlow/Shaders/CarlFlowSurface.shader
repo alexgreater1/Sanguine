@@ -237,6 +237,18 @@ Shader "Hidden/CarlFlow/Surface"
         // colour without a red lead (CARL Blood Colors' white, grey, black, green, blue) only
         // darkens as red would, so it keeps its hue (the green-heavy factors gave white blood
         // green rims).
+        // How oxygenated blood looks: ox +1 arterial (brighter, a little more orange-scarlet),
+        // -1 venous (darker, a little towards purple). The hue shifts only for red blood, so
+        // other colours (CARL Blood Colors) just get lighter or darker.
+        float3 Oxygenated(float3 col, float ox)
+        {
+            ox = clamp(ox, -1.5, 1.5);
+            float red = saturate((col.r - max(col.g, col.b)) * 3.0);
+            float3 art = col * lerp(float3(1.4, 1.4, 1.4), float3(1.45, 1.6, 1.3), red);
+            float3 ven = col * lerp(float3(0.6, 0.6, 0.6), float3(0.58, 0.5, 0.66), red);
+            return ox >= 0 ? lerp(col, saturate(art), ox * 0.65) : lerp(col, ven, -ox * 0.65);
+        }
+
         float3 Browned(float3 col, float3 f)
         {
             float redLead = saturate(1.25 * max(col.r - max(col.g, col.b), 0.0) / max(col.r, 1e-4));
@@ -569,6 +581,8 @@ Shader "Hidden/CarlFlow/Surface"
             // colour: thin films are a brighter scarlet, deep pools a darker red, a little
             // darker as it oxidises; soft mottling and a few clots once it starts to clot
             float3 base = _CFColor.rgb;
+            // arterial blood a brighter scarlet, venous a darker red (0.5.9; froth texture's g)
+            if (_CFFrothLook.y > 0) base = Oxygenated(base, Bilin(_CFFrothTex, tuv).g * _CFFrothLook.y);
             float thinFilm = 1.0 - saturate(c / 0.0007);
             float deepness = saturate((c - 0.0012) / 0.003);
             // (thin films a brighter, still saturated red; leaning pink read as watery)

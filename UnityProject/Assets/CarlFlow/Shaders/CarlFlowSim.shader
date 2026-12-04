@@ -164,13 +164,17 @@ Shader "Hidden/CarlFlow/Sim"
         // Fresh blood landing in cell p from splat k: a Gaussian around a point, or along a line
         // segment (smears, so a fast drag lays one continuous streak). Also returns its froth.
         // _CFSplats row 0 = (start px x, start px y, sigma px, amplitude m),
-        //           row 1 = (tile index, froth 0..1, end px x, end px y); end = start for a point.
-        float SplatAmount(int k, int2 p, float myTile, out float froth)
+        //           row 1 = (tile index, froth + oxygen, end px x, end px y); end = start for a point.
+        //           froth + oxygen (0.5.9): whole part = round((ox + 1) * 500), ox -1 venous (dark),
+        //           0 unknown, +1 arterial (bright); fraction = froth 0..1 (x 0.999).
+        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox)
         {
             float u = (k + 0.5) / MAX_SPLATS;
             float4 a = tex2Dlod(_CFSplats, float4(u, 0.25, 0, 0));
             float4 c = tex2Dlod(_CFSplats, float4(u, 0.75, 0, 0));
-            froth = c.y;
+            float whole = floor(c.y);
+            froth = saturate((c.y - whole) / 0.999);
+            ox = clamp(whole / 500.0 - 1.0, -1.0, 1.0);
             if (abs(c.x - myTile) > 0.5) return 0;
             float2 pc = (p + 0.5) - a.xy;
             float2 se = c.zw - a.xy;
@@ -408,8 +412,8 @@ Shader "Hidden/CarlFlow/Sim"
                 float added = 0;
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth;
-                    added += SplatAmount(k, p, myTile, froth);
+                    float froth, ox;
+                    added += SplatAmount(k, p, myTile, froth, ox);
                 }
                 h = max(0, h + added);                         // (splashes take blood out: never below empty)
 
@@ -632,28 +636,30 @@ Shader "Hidden/CarlFlow/Sim"
                 float hN = Load(_CFState, p).x;
                 if (hN < 1e-7) return 0;
                 float hO = Load(_CFStateOld, p).x;
-                float fO = Load(_CFFroth, p).r;
+                // g (0.5.9): how oxygenated the blood is, -1 venous .. +1 arterial (0 = unknown),
+                // carried with the flow the same way
+                float2 fO = Load(_CFFroth, p).rg;
                 float dt = _CFSim.x;
                 float4 fo = Load(_CFFlux, p);
                 float outF = fo.x + fo.y + fo.z + fo.w;
-                float inFroth = 0;
+                float2 inFroth = 0;
                 [unroll] for (int d = 0; d < 4; d++)
                 {
                     int2 q;
                     if (!Nb(p, d, q) || Load(_CFBed, q).r - b > LEDGE) continue;   // as HEIGHT
-                    inFroth += Comp(Load(_CFFlux, q), Opp(d)) * Load(_CFFroth, q).r;
+                    inFroth += Comp(Load(_CFFlux, q), Opp(d)) * Load(_CFFroth, q).rg;
                 }
-                float m = fO * hO + dt * (inFroth - outF * fO);
+                float2 m = fO * hO + dt * (inFroth - outF * fO);
 
                 int2 sr = SplatRange(p);
                 float myTile = TileIndexOf(p);
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth;
-                    float add = SplatAmount(k, p, myTile, froth);
-                    m += add * froth;
+                    float froth, ox;
+                    float add = SplatAmount(k, p, myTile, froth, ox);
+                    m += add * float2(froth, ox);
                 }
-                return float4(saturate(m / hN) * _CFFrothP.x, 0, 0, 0);
+                return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(m.y / hN, -1.0, 1.0), 0, 0);
             }
             ENDCG
         }

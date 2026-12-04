@@ -190,8 +190,41 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    state changes logged ("body N now conscious/unconscious/dead"). Face-up heaves spurt UP (75%, 1.6-3 m/s from
    6 cm above the lips) and rain round the head. Sound: the game's `LabEffects.spurt988` clips (fallback drop988)
    via `PlayDetail989(clip, at, vol, pitch, 15)` every ~0.35 s of a heave (csproj now references
-   UnityEngine.AudioModule); status line "sounds N".
+   UnityEngine.AudioModule); status line "sounds N". Owner: fine, 0.5.8 pushed public (tag v0.5.8).
+11. 0.5.9: owner found the lung froth bubbles odd (separate 3-8 mm domed beads with pink rims and a glint
+   each) and picked: fine packed foam, less shiny, closer to the blood's colour (mounds kept). Surface shader:
+   two cellular layers (`Bubbles`, ~2.4 mm and ~1.1 mm cells, dark thin walls), slight domes, frothCol
+   base x(1.3,1.55,1.5), gloss x0.55 over froth. Owner preferred the old beads: reverted (never released;
+   the installed build is 0.5.8 again). Don't redo the packed foam.
+12. 0.5.9: arterial vs venous colour + streams (FlowCore.Oxygen.cs; setting BloodOxygen 0..2, menu
+   "Arterial / venous colour"). Owner asked for venous BRIGHTER / arterial darker; done the real way round
+   (arterial bright scarlet), told the owner, flip Oxygenated() if they want it reversed. The game's
+   `Drop.Sat` / Emit `sat` (seen 0.97 Spurt/Drip, 0.818 Spray) -> ox = (sat-0.89)/0.07 in -1..1. Drops in
+   the air go in a 0.3 m grid each frame; deposits/splats next frame take the nearest one's ox (OxAt ->
+   splatOx -> AddSplat packs it with froth into splatB.y: whole part = round((ox+1)*500), fraction = froth);
+   wall hits carry it on the Flight (TrackDrop sat). Sim FROTH pass carries g = ox (froth RT now RGHalf;
+   runs when frothActive || oxActive); surface shader `Oxygenated(base, g * _CFFrothLook.y)`; drops via
+   uv2.x and `_CFOx`. Streams: Spurt/Drip drops with the same Source/Part/Kind, <0.12 s apart in Age and
+   within max(0.1, speed*0.12) m, joined by a tube-shaded band (u = 0 quads) in FlowCore.Drops.cs.
+   Status line: "oxygen: drops arterial / venous (sat min..max)", "stream pieces N". Owner's test: colours
+   work; streams looked like wide silly string, and drips off things were strung together too (Sanguine's
+   own Launch copied the last game drip's Source/Part, so edge/ceiling drips shared a wound's key). Now:
+   Launch always passes part -1; streams = Spurt (any sat) + game Drip with Part >= 0 only when pouring
+   (<0.05 s apart, within max(0.04, speed*0.06) m); band = 0.45 x the drops' drawn width (StreamWidth) and
+   joined drops shrink to ~0.52x round their centre. Owner also asked for streams "for venous blood":
+   read as venous bleeding streaming too (spurts of any sat, pouring wound drips). Status: "stream pieces N,
+   of them wound drips pouring M". Owner: 0.45 too thin -> StreamWidth 0.65. Also blood floating in mid-air
+   and dripping from it on the velocity test platform (log: 212 "drips off walls and ledges" there). Guess:
+   wall blood on invisible barrier colliders. Now every Sanguine ray mask (bakeMask, SurfacesMask, droplet
+   flights) is ANDed with the game's own `BloodDroplets.mask` (GameBloodMask, logged with the skipped layer
+   names); DebugLog logs the first 8 droplet wall hits (collider name, layer) and the first 6 drips off edges
+   from >0.3 m up. If it still happens, those lines name the collider. Owner confirmed: fixed.
 Next (owner's order, when they're back):
+- Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
+  `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
+  materials, runs/strokes/coats, `ShowFilm(CommandBuffer)` draws `overlay` over the SkinnedMeshRenderer `skin`).
+  Plan: keep the game's sim, swap `SkinBlood.overlay`'s shader for a Sanguine one reading the same textures.
+  First a diagnostic build (log overlay shader name, passes, queue, keywords, property names, RT formats).
 - Lag: owner found it is mostly there while the CARL that made the blood is still on the map; deleting him
   removes most of it, however much blood there is. So it's per-body work, not the fluid: suspects are
   ListBodies/RefreshPartPositions, pushers from body parts (GatherPushers), NoteBleeding/TrackDrop per game

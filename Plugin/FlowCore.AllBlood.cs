@@ -218,7 +218,8 @@ internal sealed partial class FlowCore
         wallSmearBudget = Math.Min(WallSmearBudgetMax, wallSmearBudget + WallSmearBudgetPerSecond * Time.deltaTime);
         if (gameSplats.Count > 0)
         {
-            foreach (var s in gameSplats) LayGameSplat(s);
+            foreach (var s in gameSplats) { splatOx = OxAt(s.P); LayGameSplat(s); }
+            splatOx = 0f;
             gameSplats.Clear();
         }
         if (gamePrints.Count > 0)
@@ -298,7 +299,7 @@ internal sealed partial class FlowCore
         int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
         if (body > 0) mask &= ~(1 << body);
         if (player > 0) mask &= ~(1 << player);
-        return mask;
+        return mask & GameBloodMask;
     }
 
     // A drop the game painted where it landed: a splat as wide as the game's (wider with more
