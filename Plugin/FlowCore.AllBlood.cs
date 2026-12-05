@@ -461,10 +461,22 @@ internal sealed partial class FlowCore
         marksHidden = false;
         marksSeenCanvas = marksSeenSpeckles = 0;
         marksSweepAt = 0f;
+        marksSlots[0] = marksSlots[1] = null;
     }
 
-    // New batches are hidden as they appear (the list only grows at its end); everything is
+    // Every frame each canvas's batch slots are compared (as raw pointers, cheap) with last frame's,
+    // and any slot that holds a different batch is looked at: the game merges, reuses and rebuilds
+    // batches (MarksMerged, SealBatches, RebuildMarks), not only adds them at the end, and those
+    // showed for up to a second, in the game's own (uncoloured) look (owner, 0.6.2). Everything is
     // looked over again every second, and at once when the setting changes.
+    // Batches not marked World are kept only when they hang under a body (its marks move with
+    // it); marks on anything else (props, platforms) are hidden too, as the fluid has that blood.
+    private readonly IntPtr[][] marksSlots = new IntPtr[2][];
+    private readonly HashSet<IntPtr> bodyRoots = new();
+    private bool marksRawChecked, marksRawOk;
+    private int marksPropHiddenCount, marksLoggedProps;
+    private static int marksSlotRechecks;
+
     private void UpdateGameMarks(LabEffects fx)
     {
         if (marksBroken) return;
@@ -474,9 +486,16 @@ internal sealed partial class FlowCore
         {
             float now = Time.unscaledTime;
             bool full = now >= marksSweepAt || hide != marksHidden;
-            if (full) { marksSweepAt = now + 1f; marksHiddenCount = marksKeptCount = 0; }
-            SetMarksHidden(fx.canvas, hide, full ? 0 : marksSeenCanvas, out marksSeenCanvas);
-            SetMarksHidden(fx.speckles, hide, full ? 0 : marksSeenSpeckles, out marksSeenSpeckles);
+            if (full)
+            {
+                marksSweepAt = now + 1f;
+                marksHiddenCount = marksKeptCount = marksPropHiddenCount = 0;
+                bodyRoots.Clear();
+                foreach (var body in bodies)
+                    try { if (body != null && !body.WasCollected) bodyRoots.Add(body.transform.root.Pointer); } catch { }
+            }
+            SetMarksHidden(fx.canvas, 0, hide, full);
+            SetMarksHidden(fx.speckles, 1, hide, full);
             if (hide != marksHidden)
                 Plugin.L.LogInfo(hide ? "Sanguine: all blood is fluid: the game's own stains on the level are hidden"
                                       : "Sanguine: the game's own stains show again");
@@ -490,32 +509,70 @@ internal sealed partial class FlowCore
         }
     }
 
-    private void SetMarksHidden(BloodCanvas canvas, bool hide, int from, out int count)
+    private void SetMarksHidden(BloodCanvas canvas, int which, bool hide, bool full)
     {
-        count = 0;
         if (canvas == null) return;
         var all = canvas.all;
         if (all == null) return;
         var items = all._items;
-        count = Math.Min(all.Count, items?.Length ?? 0);
-        if (from > count) from = 0;                                // batches were dropped: look at all
-        for (int i = from; i < count; i++)
+        if (items == null) return;
+        int count = Math.Min(all.Count, items.Length);
+        var last = marksSlots[which];
+        if (last == null || last.Length < items.Length) { Array.Resize(ref last, Math.Max(16, items.Length)); marksSlots[which] = last; full = true; }
+        if (!marksRawChecked && count > 0)
         {
+            // the raw read of an array slot, checked once against the wrapper (as for overlaps)
+            marksRawChecked = true;
+            var w = items[count - 1];
+            marksRawOk = RawSlot(items.Pointer, count - 1) == (w == null ? IntPtr.Zero : w.Pointer);
+            if (!marksRawOk) Plugin.L.LogWarning("Sanguine: game stain slots can't be read raw; new stains are looked at once a second");
+        }
+        for (int i = 0; i < count; i++)
+        {
+            IntPtr ptr = marksRawOk ? RawSlot(items.Pointer, i) : IntPtr.Zero;
+            if (!full && (!marksRawOk || ptr == last[i])) { if (marksRawOk || i < marksSeenOf(which)) continue; }
+            last[i] = ptr;
+            if (!full) marksSlotRechecks++;
             var b = items[i];
             if (b == null) continue;
-            if (!b.World) { marksKeptCount++; continue; }          // on a body or a prop: keep
             var r = b.Renderer;
             if (r == null) continue;
-            if (r.forceRenderingOff != hide) r.forceRenderingOff = hide;
-            if (hide) marksHiddenCount++;
+            bool off = hide;
+            if (!b.World)
+            {
+                // a body's own marks stay; marks on anything else go with the rest
+                bool onBody = false;
+                try { onBody = bodyRoots.Contains(r.transform.root.Pointer); } catch { }
+                if (onBody) { off = false; if (full) marksKeptCount++; }
+                else if (hide)
+                {
+                    if (full) marksPropHiddenCount++;
+                    if (Settings.DebugLog.Value && marksLoggedProps < 8 && !r.forceRenderingOff)
+                    {
+                        marksLoggedProps++;
+                        string mat = "?", root = "?";
+                        try { var m = r.sharedMaterial; mat = m != null ? $"{m.name} ({m.shader?.name})" : "none"; } catch { }
+                        try { root = r.transform.root.name; } catch { }
+                        Plugin.L.LogInfo($"Sanguine: hiding a game stain batch that isn't marked as on the level: '{r.gameObject.name}' under '{root}', material {mat}");
+                    }
+                }
+            }
+            else if (hide && full) marksHiddenCount++;
+            if (r.forceRenderingOff != off) r.forceRenderingOff = off;
         }
+        if (which == 0) marksSeenCanvas = count; else marksSeenSpeckles = count;
     }
+
+    private int marksSeenOf(int which) => which == 0 ? marksSeenCanvas : marksSeenSpeckles;
+
+    private static IntPtr RawSlot(IntPtr array, int i)
+        => System.Runtime.InteropServices.Marshal.ReadIntPtr(array, IntPtr.Size * 4 + i * IntPtr.Size);
 
     private void ShowGameMarksAgain(LabEffects fx)
     {
         if (!marksHidden) return;
-        SetMarksHidden(fx.canvas, false, 0, out _);
-        SetMarksHidden(fx.speckles, false, 0, out _);
+        SetMarksHidden(fx.canvas, 0, false, true);
+        SetMarksHidden(fx.speckles, 1, false, true);
         marksHidden = false;
     }
 
@@ -525,7 +582,7 @@ internal sealed partial class FlowCore
 
     private string AllBloodStatus() =>
         $"all blood is fluid {(AllBloodActive ? "on" : "off")}{(marksBroken ? " (can't hide game stains)" : "")}: " +
-        $"game stain batches hidden {marksHiddenCount} (on bodies and props, kept {marksKeptCount}), " +
+        $"game stain batches hidden {marksHiddenCount} (+{marksPropHiddenCount} off the level grid, kept on bodies {marksKeptCount}, slots rebuilt {marksSlotRechecks}), " +
         $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml), on walls {wallGameSmearsSinceLog} ({wallGameSmearMlSinceLog:0.##} ml, no wall found {wallSmearMissesSinceLog}), " +
         $"others' footprints {otherPrintsSinceLog}, painted-only floor drops fed {GameHooks.FxFloorFed}, " +
         $"game splats {GameHooks.SplatsSeen} (laid {splatsLaidSinceLog}), body prints {GameHooks.PrintsSeen} (laid {printsLaidSinceLog})";
@@ -536,5 +593,6 @@ internal sealed partial class FlowCore
         GameHooks.FxFloorFed = GameHooks.SplatsSeen = GameHooks.PrintsSeen = 0;
         gameSmearMlSinceLog = wallGameSmearMlSinceLog = 0f;
         wallGameSmearsSinceLog = wallSmearMissesSinceLog = 0;
+        marksSlotRechecks = 0;
     }
 }

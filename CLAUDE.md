@@ -344,6 +344,14 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    Owner: "it can't go up, only side to side": strokes now centre 0.36 m closer near full reach (the push forward was
    rejected there) and an off-reach stroke halves instead of being dropped; right mouse held lifts the head 0.4 m.
    After wringing it hovers 0.25 m for 1.5 s (mopHover) so it doesn't soak the wrung blood straight back up.
+21. After 0.6.2: owner saw uncoloured game splatters with AllBloodFluid on (Blood Colors didn't tint them).
+   Cause guessed: the game merges/reuses/rebuilds batch slots mid-list (not only appends), and those were hidden only by
+   the 1 s sweep; non-World batches were all kept. Now each canvas's slots are compared as raw pointers every frame
+   (RawSlot, checked once vs the indexer) and changed slots hidden at once; non-World batches are kept only under a body
+   root (bodies' transform.root), others hidden. DebugLog: first 8 "hiding a game stain batch that isn't marked as on
+   the level: ..."; status "game stain batches hidden N (+M off the level grid, kept on bodies K, slots rebuilt S)".
+   If splatters still show, the game draws them some other way (WallPaint983B, Stain with a parent, MarkRenderers).
+   Owner confirmed: fixed (pushed, untagged).
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
