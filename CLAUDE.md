@@ -380,7 +380,7 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    sat < 0.8 and normal bleeding went brown (bleeding-out Carls reach that). Pushed with the portals, untagged.
    Then thinning pools went brown in patches: the FROTH pass divided the carried oxygen by the depth AFTER drying/draining,
    so a drying film's ox ran to the end of the range (unseen at -1, brown at -2). Now ox = carried / mixed liquid
-   (old + in - out + added splats; removals keep the mix). Froth itself still divides by the new depth. Waiting for the owner's test.
+   (old + in - out + added splats; removals keep the mix). Froth itself still divides by the new depth. Owner: fixed (pushed, untagged).
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
