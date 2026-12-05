@@ -508,6 +508,7 @@ internal sealed partial class FlowCore
         Lap(Sec.Footprints);
         UpdateMop(Time.deltaTime, Time.time);                 // the player's mop
         UpdateLuminol(Time.time);                             // and luminol spray
+        UpdateSlams(Time.time);                               // bodies hitting the ground hard burst blood
         Lap(Sec.Mop);
         UpdateCavities(Time.deltaTime);
         UpdateBasins(Time.deltaTime);
@@ -532,7 +533,7 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {MopStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0; pushLooksSinceLog = pushCollidersSinceLog = pushMovableSinceLog = 0; pushFramesSinceLog = 0;
@@ -765,6 +766,7 @@ internal sealed partial class FlowCore
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
         ClearBasins();
+        slamLandings.Clear();
         ClearLuminol();
         ClearGhosts();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
@@ -804,6 +806,7 @@ internal sealed partial class FlowCore
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
         ClearBasins();
+        slamLandings.Clear();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         splatA.Clear();
         splatB.Clear();

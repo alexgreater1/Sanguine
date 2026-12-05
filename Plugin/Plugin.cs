@@ -11,7 +11,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "carlflow.bloodfluid";
     public const string Name = "Sanguine";
-    public const string Version = "0.6.1";
+    public const string Version = "0.6.2";
 
     internal static ManualLogSource L;
     internal static string Folder;
@@ -47,14 +47,14 @@ public class Plugin : BasePlugin
 internal static class Settings
 {
     public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid,
-        FluidDroplets;
+        FluidDroplets, VomitBlood;
     public static ConfigEntry<string> BloodColor, Footprints, MopKey, MopWringKey, LuminolKey;
     public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame;
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen, BasinFill, LuminolGlow, SerumSeparation;
+        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen, BasinFill, LuminolGlow, SerumSeparation, FallSplatter;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -206,7 +206,9 @@ internal static class Settings
         CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
         SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");
         BasinFill = c.Bind("Interaction", "BasinFillTest", 0f, "(Test, not working well yet) Bathtubs, sinks and other basins fill up with the blood that lands in them, as a level pool that rises and spills over the rim when full. Blood landing in one counts this many times over, so a tub can visibly fill (0 = off: basins hold blood like any floor). Changes apply while the game is running.");
+        FallSplatter = c.Bind("Interaction", "FallSplatter", 1.0f, "Bodies that hit the ground (or a wall) hard burst blood: a smeared pool, streaks flung across the floor and drops thrown out, more the harder they land (a little from about a 5 m fall, a lot from about 45 m: the game's metres look short). 0 = off, 3 = very messy. The player's own body is left out. Changes apply while the game is running.");
         MouthBlood = c.Bind("Interaction", "MouthBlood", 1.0f, "Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up, a wounded stomach or upper gut makes them vomit it; unconscious and freshly dead bodies let it run out of the mouth (0 = off, 1 = normal, up to 3 = much more). Changes apply while the game is running.");
+        VomitBlood = c.Bind("Interaction", "VomitBlood", true, "Stomach and upper gut wounds make bodies vomit blood (needs MouthBlood above 0). Off = coughing from lung and airway wounds only. Changes apply while the game is running.");
         WallBlood = c.Bind("Walls", "WallBlood", true, "Blood that hits walls stays on them as fluid: small specks cling where they land, bigger splashes run down in streaks that thin out and stop, and blood that reaches the floor or a ledge drips down onto it. Changes apply while the game is running.");
         CeilingBlood = c.Bind("Walls", "CeilingBlood", true, "Blood thrown up onto ceilings and the undersides of things sticks there, gathers into hanging drops and drips down onto the floor. Changes apply while the game is running.");
         WallStick = c.Bind("Walls", "WallStick", 0.0008f, "How deep (m) blood on a wall must gather before it runs down; thinner films and small drops cling. Lower = more and longer runs, higher = blood mostly stays where it lands. Changes apply while the game is running.");

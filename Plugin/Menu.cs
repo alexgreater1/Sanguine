@@ -85,6 +85,8 @@ internal static class SanguineMenu
                    "How much blood bodies drag along and smear on floors and walls");
             Number(hud, body, "Coughing / vomiting blood", Settings.MouthBlood, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x",
                    "Lung and airway wounds cough blood up, stomach and upper gut wounds vomit it");
+            Switch(hud, body, "Vomiting blood", Settings.VomitBlood, "Off: stomach and gut wounds don't vomit (coughing stays)");
+            Number(hud, body, "Hard landings splatter", Settings.FallSplatter, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x", "Bodies hitting the ground or a wall hard burst blood out around them");
             Choice(hud, body, "Mop key", Settings.MopKey, MopKeys, "Takes out a mop (hold left mouse to scrub): soaks up blood where you look, smears it once full");
             Choice(hud, body, "Wring out the mop", Settings.MopWringKey, MopKeys, "Squeezes the mop out: what it soaked up pours out under it");
             Choice(hud, body, "Luminol spray (hold)", Settings.LuminolKey, MopKeys, "Sprays luminol where you look: wherever blood has ever been glows blue for ~30 s, even mopped up");

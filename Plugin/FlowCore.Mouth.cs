@@ -156,9 +156,12 @@ internal sealed partial class FlowCore
         // (the game marks badly hurt bodies unconscious within seconds, so alive is enough;
         // unconscious ones bring it up weaker and less often)
         bool cough = ms.Alive && ms.Cough > 0f && now >= ms.NextCough && !gushing;
-        bool heave = ms.Alive && ms.Gut > 0f && now >= ms.NextHeave && !gushing;
+        // VomitBlood off (a player asked for coughing only): no heaves, and a body with only a gut
+        // wound doesn't dribble from the mouth either
+        bool vomitOn = Settings.VomitBlood.Value;
+        bool heave = vomitOn && ms.Alive && ms.Gut > 0f && now >= ms.NextHeave && !gushing;
         float force = ms.Awake ? 1f : 0.65f, pause = ms.Awake ? 1f : 1.5f;
-        bool dribble = now >= ms.NextDribble && !gushing;
+        bool dribble = now >= ms.NextDribble && !gushing && (vomitOn || ms.Cough > 0f);
         if (!gushing && !cough && !heave && !dribble) return;
         if (!MouthFrame(b, out var mouth, out var fwd, out var up, out var right)) return;
         bool faceUp = fwd.y > 0.55f;

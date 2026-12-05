@@ -87,6 +87,29 @@ internal static class GameHooks
         // the mop (0.6.1): while it is out, the player's weapon takes no input (no firing, no
         // switching): the left mouse button scrubs instead
         MopWeaponHook = Hook(h, typeof(LabPlayer), nameof(LabPlayer.WeaponInput), nameof(WeaponInputPrefix), null) > 0;
+        // body parts hitting things: hard hits burst blood (FlowCore.Slams.cs)
+        SlamHook = Hook(h, typeof(BloodContact), nameof(BloodContact.Record), null, nameof(ContactRecordPostfix)) > 0;
+    }
+
+    internal static bool SlamHook;
+    private static bool slamHookBroken;
+
+    private static void ContactRecordPostfix(BloodContact __instance, bool enter)
+    {
+        if (!enter || slamHookBroken || !FlowCore.SlamsOn) return;
+        try
+        {
+            if (!__instance.Impact) return;
+            float sp = __instance.ImpactSpeed;
+            if (!(sp > FlowCore.SlamMinSpeed)) return;
+            var rb = __instance.body;
+            FlowCore.NoteSlam(__instance.impactPoint, __instance.impactNormal, sp, rb != null ? rb.Pointer : IntPtr.Zero);
+        }
+        catch (Exception e)
+        {
+            slamHookBroken = true;
+            Plugin.L.LogWarning($"Sanguine: body slams off (can't read the game's impacts): {e.Message}");
+        }
     }
 
     internal static bool MopWeaponHook;
@@ -124,7 +147,7 @@ internal static class GameHooks
             var m = AccessTools.Method(type, method);
             if (m == null) throw new MissingMethodException(type.Name + "." + method);
             if (!SafeToHook(m, out string why)) throw new NotSupportedException(why);
-            h.Patch(m, prefix: new HarmonyMethod(typeof(GameHooks), prefix),
+            h.Patch(m, prefix: prefix == null ? null : new HarmonyMethod(typeof(GameHooks), prefix),
                        postfix: postfix == null ? null : new HarmonyMethod(typeof(GameHooks), postfix));
             return 1;
         }

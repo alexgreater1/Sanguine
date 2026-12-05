@@ -81,7 +81,7 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
    `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
-   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BodyBlood.Put` (wound pools and
+   `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BloodContact.Record` (postfix, param `enter`; body slams), `BodyBlood.Put` (wound pools and
    bloody limbs for smears; parameter names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above).
    A hook whose method gained a by-ref game-struct parameter is refused (warning in the log), not a crash.
 4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
@@ -318,7 +318,29 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    shader SerumAt: floors only, pixels outside or at the rim of a pool (c < 4 x edge) look 1.5 and 3 cells out
    (x 0.6 + 0.4 strength) for pool (show depth) whose age passed a clot; straw-yellow (pinker near the clot), glossy,
    alpha 0.5 outside the pool, mixed into the rim inside. Bare floor leaves after 5 looks. Visual only (no fluid).
-   Waiting for the owner's test of both.
+   Owner: serum works. (0.6.1 pushed, tag v0.6.1: commit 765f0c3.)
+19. 0.6.2: body slams (FlowCore.Slams.cs; FallSplatter 1, menu "Hard landings splatter"; owner: fall damage barely
+   splattered, only a pool). Postfix on `BloodContact.Record(Collision c, bool enter)` (GameHooks.ContactRecordPostfix;
+   Hook() now takes a null prefix): on enter with `Impact` and `ImpactSpeed` > 4.5 m/s queues (impactPoint,
+   impactNormal, speed, body Rigidbody). UpdateSlams once a frame: hits within 0.7 m are one slam (max speed, part
+   count), none again within 0.6 m for 0.4 s, the player's own (Rigidbody under player.mine) skipped. k = (speed -
+   4.5) / 7 (0..1.3); ml = (8 + 70 k^1.5) x FallSplatter x (1 + 0.35 per extra part, <= 2x), <= 250. Floors: 35 % pool
+   (sigma 7-15 cm), 30 % in 5-12 SmearLine streaks out to ~0.9 m; walls/ceilings: 55 % as Spurt drops slapped into the
+   wall (TrackDrop); then 10-46 drops (Spray/Spurt) thrown out low and fast (80/s budget). Untested: ImpactSpeed's
+   scale (DebugLog logs the first 8 "body slam at ..."; status "body slams N (hits over 4.5 m/s, fastest X m/s,
+   drops thrown)"). If slams never fire, check "fastest": the threshold may need lowering.
+   Owner's test: much better, but spines too straight (long even lines) and thrown drops flew far but left no blood.
+   Now spines are 4 pieces whose heading drifts (bend + jitter), tapering in width (12 -> 5 mm) and blood (40/30/20/10 %),
+   0.07-0.47 m long, with a drop at the tip and sometimes one past it. Thrown drops: PredictLanding steps each arc
+   (40 ms, SurfacesMask rays, <= 1.6 s); a floor landing is queued (slamLandings) and laid by LandSlamDrops when it
+   is due (Route + FallSplash if > 2.5 m/s), the drop itself launched with ~no blood; wall landings still go by
+   TrackDrop. Status adds "landed on floors N". Owner: far too much from small falls: now from 5.5 m/s,
+   k = (speed - 5.5) / 8, ml = (2 + 80 k^2) x FallSplatter x (1 + 0.25 per extra part, <= 1.6x), 1-10 spines,
+   3-43 drops, 2-10 wall slaps. Owner: the game's metres look short (its 15 m drop is modest): now from 9.5 m/s
+   (~5 m), k = (speed - 9.5) / 20 (0.4 at 15 m, 1 at ~45 m), ml = (1.5 + 70 k^2.2) x ..., spines 1 + 9 k^1.5,
+   drops 2 + 38 k^1.5. Owner: perfect.
+20. 0.6.2: VomitBlood toggle (a player wanted coughing only; menu switch "Vomiting blood", default on): off = no
+   heaves in StepMouth, and gut-only bodies (Cough 0) don't dribble from the mouth.
    Owner: "it can't go up, only side to side": strokes now centre 0.36 m closer near full reach (the push forward was
    rejected there) and an off-reach stroke halves instead of being dropped; right mouse held lifts the head 0.4 m.
    After wringing it hovers 0.25 m for 1.5 s (mopHover) so it doesn't soak the wrung blood straight back up.
