@@ -22,13 +22,17 @@ Shader "Hidden/CarlFlow/Drops"
         // uv2.x (0.5.9): the drop's oxygen, -1 venous .. +1 arterial (the same look as the pools)
         struct Input { float2 corner; float ox; };
 
-        float3 Oxygenated(float3 col, float ox)
+        // as in CarlFlowSurface: ox below -1 = old blood (CARL Fester), dark brown-red at -2
+        float3 Oxygenated(float3 col, float ox, float k)
         {
-            ox = clamp(ox, -1.5, 1.5);
+            float old = saturate(-ox - 1.0);
+            float o = clamp(clamp(ox, -1.0, 1.0) * k, -1.5, 1.5);
             float red = saturate((col.r - max(col.g, col.b)) * 3.0);
             float3 art = col * lerp(float3(1.4, 1.4, 1.4), float3(1.45, 1.6, 1.3), red);
             float3 ven = col * lerp(float3(0.6, 0.6, 0.6), float3(0.58, 0.5, 0.66), red);
-            return ox >= 0 ? lerp(col, saturate(art), ox * 0.65) : lerp(col, ven, -ox * 0.65);
+            float3 c = o >= 0 ? lerp(col, saturate(art), o * 0.65) : lerp(col, ven, -o * 0.65);
+            float3 putrid = lerp(col * 0.33, col.r * float3(0.46, 0.27, 0.11), red);   // red turns a real brown (multiplying red alone stays red)
+            return lerp(c, putrid, old * 0.92);
         }
 
         void vert(inout appdata_full v, out Input o)
@@ -76,7 +80,7 @@ Shader "Hidden/CarlFlow/Drops"
             clip(1.0 - r2);                                        // round it off
             // tangent space: x along the drop's motion, y across it, z towards the camera
             o.Normal = normalize(float3(c * 0.95, sqrt(saturate(1.0 - r2)) + 0.05));
-            o.Albedo = Oxygenated(_CFColor.rgb, IN.ox * _CFOx) * _CFTint.x;
+            o.Albedo = Oxygenated(_CFColor.rgb, IN.ox, _CFOx) * _CFTint.x;
             o.Specular = 0.6;
             o.Gloss = _CFTint.y;
             o.Alpha = 1;

@@ -508,6 +508,7 @@ internal sealed partial class FlowCore
         Lap(Sec.Footprints);
         UpdateMop(Time.deltaTime, Time.time);                 // the player's mop
         UpdateLuminol(Time.time);                             // and luminol spray
+        UpdatePortals(Time.deltaTime, Time.time);             // blood goes through the game's portals
         UpdateSlams(Time.time);                               // bodies hitting the ground hard burst blood
         Lap(Sec.Mop);
         UpdateCavities(Time.deltaTime);
@@ -533,7 +534,7 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {PortalStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0; pushLooksSinceLog = pushCollidersSinceLog = pushMovableSinceLog = 0; pushFramesSinceLog = 0;
@@ -768,6 +769,7 @@ internal sealed partial class FlowCore
         ClearBasins();
         slamLandings.Clear();
         ClearLuminol();
+        ClearPortals();
         ClearGhosts();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         bakeQueue.Clear();
@@ -805,6 +807,7 @@ internal sealed partial class FlowCore
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
+        ClearPortals();
         ClearBasins();
         slamLandings.Clear();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
@@ -1031,6 +1034,7 @@ internal sealed partial class FlowCore
     // `sigma`: the landing radius (m) when it is known (the game's own splat size); 0 = from ml
     private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f, bool basinOk = true)
     {
+        if (PortalTake(p, ml)) return;                         // onto an open portal: it goes through (FlowCore.Portals.cs)
         if (basinOk && BasinTake(p, ml)) return;               // into a tub or sink: it fills (FlowCore.Basins.cs)
         var t = FindTile(p) ?? CreateTile(Cell(p.x), Cell(p.z), p.y);
         if (t == null) return;
@@ -1090,6 +1094,7 @@ internal sealed partial class FlowCore
         float lx = b.x - a.x, lz = b.z - a.z;
         float len = MathF.Sqrt(lx * lx + lz * lz);
         if (len < 0.002f || ml <= 0f) { if (ml > 0f) Route(a, ml); return; }
+        if (PortalTake(new Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f), ml)) return;
         float vol = ml * 1e-6f * Settings.VolumeScale.Value;
         float sigma = sigmaWanted > 0f ? Math.Clamp(sigmaWanted, cell * 0.45f, 0.03f)
                                        : Math.Clamp(Settings.SplatRadius.Value * 0.8f, cell * 0.45f, 0.02f);
@@ -2556,6 +2561,7 @@ internal sealed partial class FlowCore
     {
         int size = T * CoverBlocks, n = size * size;
         coverageAskedFrame = askedFrame;                       // (the mop's tally of what it took is older than this)
+        coverageReads++;                                       // (portals drain once per reading)
         coverage ??= new float[n];
         drainNow ??= new float[n];
         drainCell ??= new float[n];

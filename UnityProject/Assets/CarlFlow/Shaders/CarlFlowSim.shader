@@ -165,8 +165,9 @@ Shader "Hidden/CarlFlow/Sim"
         // segment (smears, so a fast drag lays one continuous streak). Also returns its froth.
         // _CFSplats row 0 = (start px x, start px y, sigma px, amplitude m),
         //           row 1 = (tile index, froth + oxygen, end px x, end px y); end = start for a point.
-        //           froth + oxygen (0.5.9): whole part = round((ox + 1) * 500), ox -1 venous (dark),
-        //           0 unknown, +1 arterial (bright); fraction = froth 0..1 (x 0.999).
+        //           froth + oxygen (0.5.9): whole part = round((ox + 2) * 500), ox -1 venous (dark),
+        //           0 unknown, +1 arterial (bright), -1..-2 old blood (CARL Fester's rotting bodies);
+        //           fraction = froth 0..1 (x 0.999).
         //           (0.6.1) whole part >= 2500: the player's mop (amplitude < 0 takes liquid out),
         //           fraction = how much of the dried stain under its middle it scrubs off.
         float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox, out float scrub)
@@ -177,7 +178,7 @@ Shader "Hidden/CarlFlow/Sim"
             float whole = floor(c.y);
             bool mop = whole > 2499.5;
             froth = mop ? 0 : saturate((c.y - whole) / 0.999);
-            ox = mop ? 0 : clamp(whole / 500.0 - 1.0, -1.0, 1.0);
+            ox = mop ? 0 : clamp(whole / 500.0 - 2.0, -2.0, 1.0);
             scrub = 0;
             if (abs(c.x - myTile) > 0.5) return 0;
             float2 pc = (p + 0.5) - a.xy;
@@ -666,7 +667,7 @@ Shader "Hidden/CarlFlow/Sim"
                     float add = SplatAmount(k, p, myTile, froth, ox, scrub);
                     m += add * float2(froth, ox);
                 }
-                return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(m.y / hN, -1.0, 1.0), 0, 0);
+                return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(m.y / hN, -2.0, 1.0), 0, 0);
             }
             ENDCG
         }

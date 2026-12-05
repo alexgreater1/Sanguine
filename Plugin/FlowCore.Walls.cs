@@ -162,6 +162,8 @@ internal sealed partial class FlowCore
             {
                 done = true;
                 var n = hit.normal;
+                // into an open portal: the game takes its droplet through itself
+                if (PortalAt(hit.point) != null) { portalFlightsStoppedSinceLog++; n = new Vector3(0f, 1f, 0f); }
                 bool ceilingHit = n.y <= -0.4f;
                 if (n.y < 0.5f && (!ceilingHit || Settings.CeilingBlood.Value) && WallSurfaceOk(hit.collider))
                 {
@@ -359,6 +361,7 @@ internal sealed partial class FlowCore
 
     private void RouteWall(WallPlane pl, Vector3 p, float ml, float froth = 0f)
     {
+        if (PortalTake(p, ml)) return;                         // onto an open portal: it goes through
         var t = WallTileAt(pl, Cell(Dot(p, pl.U)), Cell(Dot(p, pl.V)));
         if (t == null)
         {
@@ -380,6 +383,7 @@ internal sealed partial class FlowCore
     // A narrow streak of blood on a wall from a down to b (blood poured over an edge).
     private void RouteWallStreak(WallPlane pl, Vector3 a, Vector3 b, float ml, float sigmaWanted = 0f, float froth = 0f)
     {
+        if (PortalTake(new Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f), ml)) return;
         var t = WallTileAt(pl, Cell(Dot(a, pl.U)), Cell(Dot(a, pl.V)));
         if (t == null) { RouteWall(pl, a, ml, froth); return; }
         t.LastWet = Time.time;

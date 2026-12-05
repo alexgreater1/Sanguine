@@ -170,6 +170,7 @@ internal sealed partial class FlowCore
     // the player's follow the Footprints setting and the measured paw and shoe sizes.
     private void PlacePrint(Vector3 at, Vector3 normal, Vector3 heading, float side, float amount, bool? pawsWanted = null, Vector3? size = null)
     {
+        if (portalHoles.Count > 0 && PortalAt(at) != null) { portalPrintsSkipped++; return; }   // not on an open portal
         bool paws = pawsWanted ?? UsePaws();
         GameObject go;
         MeshRenderer mr;

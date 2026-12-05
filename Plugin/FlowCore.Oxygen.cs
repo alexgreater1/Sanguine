@@ -25,14 +25,23 @@ internal sealed partial class FlowCore
     private const float OxCell = 0.3f;
     private bool oxActive;                                  // any oxygen-tagged blood laid (runs the froth pass)
     private float splatOx;                                  // oxygen of the blood being laid right now (AddSplat)
-    private int arterialDropsSinceLog, venousDropsSinceLog, oxSplatsSinceLog;
+    private int arterialDropsSinceLog, venousDropsSinceLog, oldDropsSinceLog, oxSplatsSinceLog;
     private float satMin = 9f, satMax = -9f;
 
     private static float OxStrength => Math.Clamp(Settings.BloodOxygen.Value, 0f, 2f);
 
-    // the game's saturation (0..1) as -1 venous .. +1 arterial
-    private static float OxOfSat(float sat) =>
-        float.IsNaN(sat) || sat <= 0f ? 0f : Math.Clamp((sat - 0.89f) / 0.07f, -1f, 1f);
+    // the game's saturation (0..1) as -1 venous .. +1 arterial. Old blood (-2, drawn dark brown,
+    // Oxygenated in the shaders) is marked by sat <= OldSat, a value no bleeding has: CARL Fester's
+    // rotting bodies launch theirs at sat -3 when Sanguine is loaded. (A plain low sat was tried
+    // first: a Carl bleeding out has sat under 0.8 too, so its blood went brown.) -1 = unknown.
+    private const float OldSat = -2f;
+    private static float OxOfSat(float sat)
+    {
+        if (float.IsNaN(sat)) return 0f;
+        if (sat <= OldSat) return -2f;
+        if (sat <= 0f) return 0f;
+        return Math.Clamp((sat - 0.89f) / 0.07f, -1f, 1f);
+    }
 
     private void OxBegin()
     {
@@ -49,7 +58,7 @@ internal sealed partial class FlowCore
         if (sat < satMin) satMin = sat;
         if (sat > satMax) satMax = sat;
         float ox = OxOfSat(sat);
-        if (ox > 0.3f) arterialDropsSinceLog++; else if (ox < -0.3f) venousDropsSinceLog++;
+        if (ox > 0.3f) arterialDropsSinceLog++; else if (ox < -1.05f) oldDropsSinceLog++; else if (ox < -0.3f) venousDropsSinceLog++;
         if (oxCount >= MaxOxPoints) return;
         long k = OxKey((int)MathF.Floor(p.x / OxCell), (int)MathF.Floor(p.y / OxCell), (int)MathF.Floor(p.z / OxCell));
         oxPts[oxCount] = new Vector4(p.x, p.y, p.z, ox);
@@ -120,18 +129,19 @@ internal sealed partial class FlowCore
         }
     }
 
-    // packs froth (0..1) and oxygen (-1..1) into one float for the sim (see SplatAmount)
+    // packs froth (0..1) and oxygen (-2 old .. 1) into one float for the sim (see SplatAmount;
+    // whole part 0..1500, under the mop's 2500)
     private float PackFrothOx(float froth)
     {
-        float ox = Math.Clamp(splatOx, -1f, 1f);
+        float ox = Math.Clamp(splatOx, -2f, 1f);
         if (MathF.Abs(ox) > 0.05f) { oxActive = true; oxSplatsSinceLog++; }
-        return MathF.Round((ox + 1f) * 500f) + Math.Clamp(froth, 0f, 1f) * 0.999f;
+        return MathF.Round((ox + 2f) * 500f) + Math.Clamp(froth, 0f, 1f) * 0.999f;
     }
 
     private string OxStatus()
     {
-        string s = $"oxygen: drops arterial {arterialDropsSinceLog} / venous {venousDropsSinceLog} (sat {(satMax < satMin ? "-" : $"{satMin:0.###}..{satMax:0.###}")}), tinted splats {oxSplatsSinceLog}";
-        arterialDropsSinceLog = venousDropsSinceLog = oxSplatsSinceLog = 0;
+        string s = $"oxygen: drops arterial {arterialDropsSinceLog} / venous {venousDropsSinceLog} / old {oldDropsSinceLog} (sat {(satMax < satMin ? "-" : $"{satMin:0.###}..{satMax:0.###}")}), tinted splats {oxSplatsSinceLog}";
+        arterialDropsSinceLog = venousDropsSinceLog = oldDropsSinceLog = oxSplatsSinceLog = 0;
         satMin = 9f; satMax = -9f;
         return s;
     }

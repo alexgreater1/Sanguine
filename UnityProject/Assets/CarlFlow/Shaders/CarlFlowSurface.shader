@@ -55,6 +55,11 @@ Shader "Hidden/CarlFlow/Surface"
         float4 _CFLumi;          // x = sprayed spots, y = time now, z = glow strength, w = seconds it glows
         float4 _CFSerum;         // x = serum ring strength (0 = off), y = pool age it starts at, z = age span to full
         float4 _CFLumiMin, _CFLumiMax;   // box round every sprayed spot (+0.5 m)
+        // (0.6.3) the game's open portals: nothing is drawn on them (blood goes through)
+        float4 _CFPortals;       // x = how many (0..4)
+        float4 _CFPortP0, _CFPortP1, _CFPortP2, _CFPortP3;   // xyz = middle, w = half width
+        float4 _CFPortR0, _CFPortR1, _CFPortR2, _CFPortR3;   // xyz = right, w = half height
+        float4 _CFPortU0, _CFPortU1, _CFPortU2, _CFPortU3;   // xyz = up (along it), w = corner radius
         float4 _CFFrothLook;     // x = froth strength (0 = off)
         float4 _CFAtlas;         // x = atlas px, y = 1/atlas px, z = tile res, w = tiles per row
         float4 _CFLook;          // x = depth absorption /m, y = depth that reads fully wet, z = stain depth that reads fully dark
@@ -245,13 +250,18 @@ Shader "Hidden/CarlFlow/Surface"
         // How oxygenated blood looks: ox +1 arterial (brighter, a little more orange-scarlet),
         // -1 venous (darker, a little towards purple). The hue shifts only for red blood, so
         // other colours (CARL Blood Colors) just get lighter or darker.
-        float3 Oxygenated(float3 col, float ox)
+        // ox below -1 is old blood (CARL Fester's rotting bodies): dark brown-red at -2, whatever
+        // the strength k (BloodOxygen) is; only red blood turns brown, other colours just darken.
+        float3 Oxygenated(float3 col, float ox, float k)
         {
-            ox = clamp(ox, -1.5, 1.5);
+            float old = saturate(-ox - 1.0);
+            float o = clamp(clamp(ox, -1.0, 1.0) * k, -1.5, 1.5);
             float red = saturate((col.r - max(col.g, col.b)) * 3.0);
             float3 art = col * lerp(float3(1.4, 1.4, 1.4), float3(1.45, 1.6, 1.3), red);
             float3 ven = col * lerp(float3(0.6, 0.6, 0.6), float3(0.58, 0.5, 0.66), red);
-            return ox >= 0 ? lerp(col, saturate(art), ox * 0.65) : lerp(col, ven, -ox * 0.65);
+            float3 c = o >= 0 ? lerp(col, saturate(art), o * 0.65) : lerp(col, ven, -o * 0.65);
+            float3 putrid = lerp(col * 0.33, col.r * float3(0.46, 0.27, 0.11), red);   // red turns a real brown (multiplying red alone stays red)
+            return lerp(c, putrid, old * 0.92);
         }
 
         float3 Browned(float3 col, float3 f)
@@ -521,6 +531,16 @@ Shader "Hidden/CarlFlow/Surface"
             return best * saturate(_CFSerum.x) * (1.0 - saturate((c - edge * 2.0) / (edge * 2.0)));
         }
 
+        // inside portal i's opening (a rounded rectangle, + 3 cm, a few cm either side of its face)?
+        float InPortal(float3 w, float4 P, float4 Rt, float4 U)
+        {
+            float3 d = w - P.xyz;
+            float3 n = cross(Rt.xyz, U.xyz);
+            float2 q = abs(float2(dot(d, Rt.xyz), dot(d, U.xyz))) - float2(P.w, Rt.w) + U.w;
+            float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - U.w;
+            return (abs(dot(d, n)) < 0.08 && sd < 0.03) ? 1.0 : 0.0;
+        }
+
         // ---------------------------------------------------------------- surface
         void surf(Input IN, inout SurfaceOutput o)
         {
@@ -529,6 +549,14 @@ Shader "Hidden/CarlFlow/Surface"
             float2 bed2 = BedNearest2(tuv);
             clip(500.0 - abs(bed2.y));
             clip(0.5 - IN.cliff);
+            if (_CFPortals.x > 0.5)
+            {
+                float inP = InPortal(IN.worldPos, _CFPortP0, _CFPortR0, _CFPortU0);
+                if (_CFPortals.x > 1.5) inP += InPortal(IN.worldPos, _CFPortP1, _CFPortR1, _CFPortU1);
+                if (_CFPortals.x > 2.5) inP += InPortal(IN.worldPos, _CFPortP2, _CFPortR2, _CFPortU2);
+                if (_CFPortals.x > 3.5) inP += InPortal(IN.worldPos, _CFPortP3, _CFPortR3, _CFPortU3);
+                clip(0.5 - inP);
+            }
             // safety net: never draw blood on a stretch of mesh tilted more than ~63 degrees from
             // its tile (floors: from level; walls: from the wall's plane)
             float3 gn = normalize(cross(ddy(IN.worldPos), ddx(IN.worldPos)));
@@ -654,7 +682,7 @@ Shader "Hidden/CarlFlow/Surface"
             // darker as it oxidises; soft mottling and a few clots once it starts to clot
             float3 base = _CFColor.rgb;
             // arterial blood a brighter scarlet, venous a darker red (0.5.9; froth texture's g)
-            if (_CFFrothLook.y > 0) base = Oxygenated(base, Bilin(_CFFrothTex, tuv).g * _CFFrothLook.y);
+            if (_CFFrothLook.y > 0) base = Oxygenated(base, Bilin(_CFFrothTex, tuv).g, _CFFrothLook.y);
             float thinFilm = 1.0 - saturate(c / 0.0007);
             float deepness = saturate((c - 0.0012) / 0.003);
             // (thin films a brighter, still saturated red; leaning pink read as watery)
