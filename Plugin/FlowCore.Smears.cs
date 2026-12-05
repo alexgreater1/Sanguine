@@ -32,7 +32,7 @@ internal sealed partial class FlowCore
     private readonly List<SmearPart> smearParts = new();         // every body part (refreshed with the bodies)
     private readonly Dictionary<IntPtr, LimbState> limbs = new();
     private bool smearsBroken;
-    private int wallSmearsSinceLog, wallContactsSinceLog;
+    private int wallSmearsSinceLog, wallContactsSinceLog, ceilingContactsSinceLog;
 
     // recent wound drips (xyz, time): parts close to one are bloody
     private static readonly Vector4[] bleeds = new Vector4[96];
@@ -120,14 +120,17 @@ internal sealed partial class FlowCore
                 }
 
                 // a bloody part against a wall the game hasn't reported: look for one beside it
-                bool wall = touching && cn.y < 0.5f && cn.y > -0.4f;
+                // (ceilings count too: a body pressed up against one, or thrown along it)
+                bool ceilings = Settings.CeilingBlood.Value;
+                bool wall = touching && cn.y < 0.5f && (cn.y > -0.4f || ceilings);
                 if (!wall && st.Ml > 0.05f)
                 {
-                    for (int k = 0; k < 4 && !wall; k++)
+                    for (int k = 0; k < (ceilings ? 5 : 4) && !wall; k++)
                     {
-                        var dir = k == 0 ? new Vector3(1, 0, 0) : k == 1 ? new Vector3(-1, 0, 0) : k == 2 ? new Vector3(0, 0, 1) : new Vector3(0, 0, -1);
+                        var dir = k == 0 ? new Vector3(1, 0, 0) : k == 1 ? new Vector3(-1, 0, 0) : k == 2 ? new Vector3(0, 0, 1)
+                                : k == 3 ? new Vector3(0, 0, -1) : new Vector3(0, 1, 0);
                         if (Physics.Raycast(c, dir, out RaycastHit hit, r + 0.03f, bakeMask, QueryTriggerInteraction.Ignore)
-                            && hit.normal.y < 0.5f && hit.normal.y > -0.4f)
+                            && hit.normal.y < 0.5f && (hit.normal.y > -0.4f || ceilings))
                         {
                             wall = true;
                             cp = hit.point;
@@ -147,6 +150,7 @@ internal sealed partial class FlowCore
                 wallContactsSinceLog++;
                 var pl = PlaneFor(cp, cn);
                 if (pl == null) { st.OnWall = false; continue; }
+                if (pl.Ceiling) ceilingContactsSinceLog++;
 
                 if (st.OnWall && st.Plane == pl.Id)
                 {
@@ -168,12 +172,19 @@ internal sealed partial class FlowCore
                         float need = lines * film * (2f * MathF.PI * sigma * sigma + moved * 2.5066f * sigma) * 1e6f
                                      / Math.Max(0.1f, Settings.VolumeScale.Value);
                         give = Math.Min(st.Ml, Math.Max(give, need));
+                        // (0.6.3) unevenly loaded lines, the same ones heavy all along a stroke, and now
+                        // and then a bead where blood gathers: deep enough to run (walls) or hang (ceilings)
+                        float bead = rng.NextDouble() < moved / 0.08f ? give * 0.35f : 0f;
+                        float lineMl = give - bead, wsum = 0f;
+                        for (int j = 0; j < lines; j++) wsum += LineWeight(j, st);
                         for (int j = 0; j < lines; j++)
                         {
                             float o = (j == 0 ? st.O0 : j == 1 ? st.O1 : j == 2 ? st.O2 : j == 3 ? st.O3 : st.O4) * r * 0.75f;
                             var off = new Vector3(pl.U.x * au * o + pl.V.x * av * o, pl.U.y * au * o + pl.V.y * av * o, pl.U.z * au * o + pl.V.z * av * o);
-                            RouteWallStreak(pl, st.At + off, cp + off, give / lines, sigma);
+                            float lw = LineWeight(j, st);
+                            RouteWallStreak(pl, st.At + off, cp + off, lineMl * lw / wsum, lw > 1f ? sigma * 0.7f : sigma);
                         }
+                        if (bead > 0f) RouteWall(pl, cp, bead);
                         st.Ml -= give;
                         wallSmearsSinceLog++;
                     }
@@ -201,6 +212,14 @@ internal sealed partial class FlowCore
     }
 
     private static float Rnd() => (float)rng.NextDouble() * 2f - 1f;
+
+    // how heavily a limb's streak line is loaded (from its fixed random offset, so it stays the same)
+    private static float LineWeight(int j, LimbState st)
+    {
+        float o = j == 0 ? st.O0 : j == 1 ? st.O1 : j == 2 ? st.O2 : j == 3 ? st.O3 : st.O4;
+        float h = MathF.Abs(o * 7.31f) % 1f;
+        return 0.2f + 1.8f * h * h;
+    }
 
     private int BloodyLimbs()
     {

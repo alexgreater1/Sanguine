@@ -399,11 +399,78 @@ internal sealed partial class FlowCore
         float len = MathF.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
         float amp = vol / (2f * MathF.PI * sigma * sigma + len * MathF.Sqrt(2f * MathF.PI) * sigma);
         AddSplat(t, a, sigma / cell, amp, froth, b);
-        // the part of it that reaches into the tile below
-        if (t.LocalV(b) < 3f * sigma)
+        // the parts of it that reach into the tiles round this one (only the tile below before
+        // 0.6.3: a smear running sideways off its tile was cut off square at the tile's edge)
+        float reach = 3f * sigma;
+        float ua = t.LocalU(a), ub = t.LocalU(b), va = t.LocalV(a), vb = t.LocalV(b);
+        Span<float> dist = stackalloc float[4];
+        dist[0] = Math.Min(ua, ub); dist[1] = S - Math.Max(ua, ub);
+        dist[2] = Math.Min(va, vb); dist[3] = S - Math.Max(va, vb);
+        for (int d = 0; d < 4; d++)
         {
-            var nb = WallNeighbour(t, 2);
+            if (dist[d] > reach) continue;
+            var nb = d == 2 ? WallNeighbour(t, 2) : SpawnNeighbour(t, d);
             if (nb != null && nb.Ready) AddSplat(nb, a, sigma / cell, amp, froth, b);
+        }
+    }
+
+    // A smear on a wall or ceiling from a to b, `width` across (0.6.3). An even band read as
+    // paint: square, flat, and never deep enough anywhere to run. Now uneven streaks that start
+    // and stop at different places and wander a little, fading along the stroke, plus beads
+    // where the blood gathers: on walls those run down, on ceilings they hang and drip. What
+    // stays put is a thin film, the stain.
+    private void LaySmearBand(WallPlane pl, Vector3 a, Vector3 b, float width, float ml)
+    {
+        if (ml < 0.005f) return;
+        var ab = new Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
+        float au = Dot(ab, pl.U), av = Dot(ab, pl.V);
+        float len = MathF.Sqrt(au * au + av * av);
+        width = Math.Clamp(width, 0.01f, 0.4f);
+        if (len < 0.01f)
+        {
+            // pressed on, hardly moved: a blotch of a few beads
+            for (int i = 0; i < 3; i++)
+            {
+                float ou = Rnd() * width * 0.35f, ov = Rnd() * width * 0.35f;
+                RouteWall(pl, new Vector3(a.x + pl.U.x * ou + pl.V.x * ov, a.y + pl.U.y * ou + pl.V.y * ov, a.z + pl.U.z * ou + pl.V.z * ov), ml / 3f);
+            }
+            return;
+        }
+        // across the stroke, in the wall's plane
+        float cu = -av / len, cv = au / len;
+        var across = new Vector3(pl.U.x * cu + pl.V.x * cv, pl.U.y * cu + pl.V.y * cv, pl.U.z * cu + pl.V.z * cv);
+        Vector3 At(float f, float o) => new(a.x + ab.x * f + across.x * o, a.y + ab.y * f + across.y * o, a.z + ab.z * f + across.z * o);
+
+        int n = Math.Clamp(2 + (int)(width / 0.025f), 3, 7);
+        float streakMl = ml * 0.6f, beadMl = ml - streakMl;
+        Span<float> w = stackalloc float[7];
+        float sum = 0f;
+        for (int i = 0; i < n; i++) { float r = (float)rng.NextDouble(); w[i] = 0.15f + 1.8f * r * r; sum += w[i]; }
+        float lane = width * 0.9f / n;
+        for (int i = 0; i < n; i++)
+        {
+            float o = ((i + 0.5f) / n - 0.5f) * width * 0.9f + Rnd() * lane * 0.3f;
+            float f0 = (float)rng.NextDouble() * 0.25f, f1 = 1f - (float)rng.NextDouble() * 0.35f;
+            if (f1 - f0 < 0.2f) f1 = Math.Min(1f, f0 + 0.2f);
+            // heavier streaks are narrower ridges (deep enough to run), light ones a wide thin film
+            float sigma = Math.Clamp(lane * (w[i] > 1f ? 0.35f : 0.6f), cell * 0.45f, 0.012f);
+            float share = streakMl * w[i] / sum;
+            // three pieces, each wandering off the last, holding less blood along the stroke
+            float oPrev = o, fPrev = f0;
+            for (int s = 0; s < 3; s++)
+            {
+                float fNext = f0 + (f1 - f0) * (s + 1) / 3f;
+                float oNext = o + Rnd() * lane * 0.35f;
+                RouteWallStreak(pl, At(fPrev, oPrev), At(fNext, oNext), share * (s == 0 ? 0.45f : s == 1 ? 0.33f : 0.22f), sigma);
+                oPrev = oNext; fPrev = fNext;
+            }
+        }
+        // beads: blood pushed ahead of the stroke gathers at its end, a few more along it
+        int beads = 2 + (int)Math.Min(3f, len / 0.15f);
+        for (int i = 0; i < beads; i++)
+        {
+            float f = i == 0 ? 0.92f + 0.08f * (float)rng.NextDouble() : 0.15f + 0.8f * (float)rng.NextDouble();
+            RouteWall(pl, At(f, Rnd() * width * 0.4f), beadMl * (i == 0 ? 0.4f : 0.6f / (beads - 1)));
         }
     }
 

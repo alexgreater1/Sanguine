@@ -48,7 +48,7 @@ internal sealed partial class FlowCore
     private const float SmearBudgetMax = 40f, SmearBudgetPerSecond = 20f;
     private static float wallSmearBudget = WallSmearBudgetMax;      // the same on walls
     private const float WallSmearBudgetMax = 40f, WallSmearBudgetPerSecond = 20f;
-    private static int wallGameSmearsSinceLog, wallSmearMissesSinceLog;
+    private static int wallGameSmearsSinceLog, wallSmearMissesSinceLog, ceilingSmearsSinceLog;
     private static float wallGameSmearMlSinceLog;
 
     private static float SpatterBoost => Math.Clamp(Settings.SpatterAmount.Value, 0f, 4f);
@@ -88,7 +88,7 @@ internal sealed partial class FlowCore
         if (!WallSurfaceOk(surface)) return;                       // bodies, the player, things that move
         if (normal.y < 0.5f)
         {
-            if (normal.y > -0.4f) AddWallSmear(a, b, normal, width, mm, extraMl);
+            if (normal.y > -0.4f || Settings.CeilingBlood.Value) AddWallSmear(a, b, normal, width, mm, extraMl);
             return;
         }
         AddGameSmear(a, b, width, mm, extraMl, false);
@@ -367,7 +367,17 @@ internal sealed partial class FlowCore
     // reads as a smeared band with drag lines in it rather than one even stripe.
     private void LayGameSmear(GameSmear g)
     {
-        if (g.FindFloor && !FloorAt(Mid(g.A, g.B), out _)) return;
+        if (g.FindFloor && !FloorAt(Mid(g.A, g.B), out _))
+        {
+            // no floor under a flat piece: a body pressed up against a ceiling smears it there
+            if (Settings.WallBlood.Value && Settings.CeilingBlood.Value
+                && WallBehind(Mid(g.A, g.B), new Vector3(0f, -1f, 0f), out RaycastHit up) && up.normal.y <= -0.4f)
+            {
+                g.N = new Vector3(0f, -1f, 0f);
+                LayWallSmear(g);
+            }
+            return;
+        }
         float dx = g.B.x - g.A.x, dz = g.B.z - g.A.z;
         float len = MathF.Sqrt(dx * dx + dz * dz);
         var across = len > 1e-4f ? new Vector3(-dz / len, 0f, dx / len) : new Vector3(1f, 0f, 0f);
@@ -392,25 +402,12 @@ internal sealed partial class FlowCore
     {
         var mid = Mid(g.A, g.B);
         if (!WallBehind(mid, g.N, out RaycastHit hit) && !WallBehind(mid, -g.N, out hit)) { wallSmearMissesSinceLog++; return; }
-        if (hit.normal.y >= 0.5f || hit.normal.y <= -0.4f || !WallSurfaceOk(hit.collider)) { wallSmearMissesSinceLog++; return; }
+        if (hit.normal.y >= 0.5f || (hit.normal.y <= -0.4f && !Settings.CeilingBlood.Value) || !WallSurfaceOk(hit.collider)) { wallSmearMissesSinceLog++; return; }
         var pl = PlaneFor(hit.point, hit.normal);
         if (pl == null) { wallSmearMissesSinceLog++; return; }
-        var ab = new Vector3(g.B.x - g.A.x, g.B.y - g.A.y, g.B.z - g.A.z);
-        float au = Dot(ab, pl.U), av = Dot(ab, pl.V);
-        float len = MathF.Sqrt(au * au + av * av);
-        float cu = len > 1e-4f ? -av / len : 1f, cv = len > 1e-4f ? au / len : 0f;   // across it, in the wall
-        int k = g.Width > 0.09f ? 4 : g.Width > 0.04f ? 3 : 2;
-        float sigma = Math.Clamp(g.Width / (k * 2.2f), cell * 0.5f, 0.012f);
-        Span<float> w = stackalloc float[4];
-        float sum = 0f;
-        for (int i = 0; i < k; i++) { w[i] = 0.3f + 1.2f * (float)rng.NextDouble(); sum += w[i]; }
-        for (int i = 0; i < k; i++)
-        {
-            float off = ((i + 0.5f) / k - 0.5f) * g.Width * 0.85f;
-            var o = new Vector3((pl.U.x * cu + pl.V.x * cv) * off, (pl.U.y * cu + pl.V.y * cv) * off, (pl.U.z * cu + pl.V.z * cv) * off);
-            RouteWallStreak(pl, g.A + o, g.B + o, g.Ml * w[i] / sum, sigma);
-        }
+        LaySmearBand(pl, g.A, g.B, g.Width, g.Ml);
         wallGameSmearsSinceLog++;
+        if (pl.Ceiling) ceilingSmearsSinceLog++;
         wallGameSmearMlSinceLog += g.Ml;
     }
 
@@ -583,7 +580,7 @@ internal sealed partial class FlowCore
     private string AllBloodStatus() =>
         $"all blood is fluid {(AllBloodActive ? "on" : "off")}{(marksBroken ? " (can't hide game stains)" : "")}: " +
         $"game stain batches hidden {marksHiddenCount} (+{marksPropHiddenCount} off the level grid, kept on bodies {marksKeptCount}, slots rebuilt {marksSlotRechecks}), " +
-        $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml), on walls {wallGameSmearsSinceLog} ({wallGameSmearMlSinceLog:0.##} ml, no wall found {wallSmearMissesSinceLog}), " +
+        $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml), on walls {wallGameSmearsSinceLog} ({wallGameSmearMlSinceLog:0.##} ml, no wall found {wallSmearMissesSinceLog}), on ceilings {ceilingSmearsSinceLog}, " +
         $"others' footprints {otherPrintsSinceLog}, painted-only floor drops fed {GameHooks.FxFloorFed}, " +
         $"game splats {GameHooks.SplatsSeen} (laid {splatsLaidSinceLog}), body prints {GameHooks.PrintsSeen} (laid {printsLaidSinceLog})";
 
@@ -592,7 +589,7 @@ internal sealed partial class FlowCore
         mistsSinceLog = mistSpecksSinceLog = gameSmearsSinceLog = otherPrintsSinceLog = splatsLaidSinceLog = printsLaidSinceLog = 0;
         GameHooks.FxFloorFed = GameHooks.SplatsSeen = GameHooks.PrintsSeen = 0;
         gameSmearMlSinceLog = wallGameSmearMlSinceLog = 0f;
-        wallGameSmearsSinceLog = wallSmearMissesSinceLog = 0;
+        wallGameSmearsSinceLog = wallSmearMissesSinceLog = ceilingSmearsSinceLog = 0;
         marksSlotRechecks = 0;
     }
 }
