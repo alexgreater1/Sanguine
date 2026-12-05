@@ -91,6 +91,10 @@ internal static class SanguineMenu
             Choice(hud, body, "Wring out the mop", Settings.MopWringKey, MopKeys, "Squeezes the mop out: what it soaked up pours out under it");
             Choice(hud, body, "Luminol spray (hold)", Settings.LuminolKey, MopKeys, "Sprays luminol where you look: wherever blood has ever been glows blue for ~30 s, even mopped up");
             Number(hud, body, "Luminol glow", Settings.LuminolGlow, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x", "How brightly sprayed luminol glows");
+            IntChoice(hud, body, "Live blood patches", Settings.AtlasSize, new[] { 1024, 2048, 4096 }, new[] { "64", "256", "1024" },
+                      "1 m patches of flowing blood at once. 1024 uses ~1.1 GB video memory and more GPU time. After a restart");
+            IntChoice(hud, body, "Old stains kept", Settings.StainPatches, new[] { 256, 1024, 4096 }, new[] { "256", "1024", "4096" },
+                      "More 1 m patches of old blood kept as dried stains once the fluid needs their place. From the next level");
             Number(hud, body, "Tubs and sinks fill (test)", Settings.BasinFill, 0f, 100f, 5f, v => v <= 0f ? "Off" : $"{v:0}x",
                    "Blood landing in a bathtub or sink fills it up (counts this many times over). Still being tested");
             Switch(hud, body, "Pools in wounds (test)", Settings.CavityPooling, "Wounds facing up fill with blood and spill over. Still being tested");
@@ -170,6 +174,17 @@ internal static class SanguineMenu
         if (ni != at) Set(e, names[ni]);
     }
 
+    // A slider stepping through fixed whole-number options, shown by name.
+    private static void IntChoice(LabHUD hud, Rect body, string label, ConfigEntry<int> e, int[] values, string[] names, string note)
+    {
+        int at = 0;
+        for (int i = 1; i < values.Length; i++) if (Math.Abs(values[i] - e.Value) < Math.Abs(values[at] - e.Value)) at = i;
+        float nv = hud.SliderRow(body, label, at, 0f, values.Length - 1, names[at], note);
+        if (float.IsNaN(nv)) return;
+        int ni = Math.Clamp((int)MathF.Round(nv), 0, values.Length - 1);
+        if (ni != at) Set(e, values[ni]);
+    }
+
     private static void ResetButton(LabHUD hud, Rect body)
     {
         var r = hud.NextRow(body, false);
@@ -196,6 +211,13 @@ internal static class SanguineMenu
     }
 
     private static void Set(ConfigEntry<string> e, string v)
+    {
+        if (e.Value == v) return;
+        e.Value = v;
+        Settings.MarkDirty();
+    }
+
+    private static void Set(ConfigEntry<int> e, int v)
     {
         if (e.Value == v) return;
         e.Value = v;

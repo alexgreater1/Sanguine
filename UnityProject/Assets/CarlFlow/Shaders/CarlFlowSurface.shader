@@ -95,7 +95,7 @@ Shader "Hidden/CarlFlow/Surface"
             if (_CFReflect.x <= 0 || _CFReflect.y < 0.5) return 0;
             float3 V = normalize(wpos - _WorldSpaceCameraPos);
             float3 R = reflect(V, nrm);
-            if (R.y < -0.2 && !OnWall()) return 0;           // into the floor
+            if (R.y < 0.03 && !OnWall()) return 0;           // into the floor (0.6.3: was -0.2, so tilted ripples mirrored the floor itself)
             // (16 steps of 1.4x reach ~4.4 m; past 4 m a reflection is faded out anyway)
             float d0 = 0.0, d = 0.02;
             bool found = false;
@@ -613,8 +613,14 @@ Shader "Hidden/CarlFlow/Surface"
 
             // ripples from drops landing and things moving through the pool (visual only)
             float rg = 10.0 * _CFRipple.x * wet * (1.0 - 0.85 * skin) / (2.0 * _CFCell);   // a skin barely ripples
-            dx += (Bilin(_CFWaveTex, tuv + float2(tc, 0)).x - Bilin(_CFWaveTex, tuv - float2(tc, 0)).x) * rg;
-            dz += (Bilin(_CFWaveTex, tuv + float2(0, tc)).x - Bilin(_CFWaveTex, tuv - float2(0, tc)).x) * rg;
+            // (0.6.3) slope held to ~25 degrees: a drop's hit is one cell, and its near-vertical kink
+            // mirrored the far floor (orange squares and specks where streams landed in a pool)
+            float2 wv = float2(Bilin(_CFWaveTex, tuv + float2(tc, 0)).x - Bilin(_CFWaveTex, tuv - float2(tc, 0)).x,
+                               Bilin(_CFWaveTex, tuv + float2(0, tc)).x - Bilin(_CFWaveTex, tuv - float2(0, tc)).x) * rg;
+            float wl = length(wv);
+            wv *= min(1.0, 0.45 / max(wl, 1e-5));
+            dx += wv.x;
+            dz += wv.y;
 
             // a very gentle, broad undulation on wet blood so reflections and glints drift across
             // it (kept small: a liquid's top is close to a mirror)

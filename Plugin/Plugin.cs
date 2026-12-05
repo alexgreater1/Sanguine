@@ -49,7 +49,7 @@ internal static class Settings
     public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid,
         FluidDroplets, VomitBlood;
     public static ConfigEntry<string> BloodColor, Footprints, MopKey, MopWringKey, LuminolKey;
-    public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame;
+    public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame, StainPatches;
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
@@ -180,7 +180,8 @@ internal static class Settings
         AllBloodFluid = c.Bind("General", "AllBloodFluid", true, "All blood on floors, walls and ceilings is fluid: the stains, mist, smears and footprints the game paints itself are hidden, and the blood behind them goes into the fluid instead (other characters' footprints become Sanguine's prints). Off = the game's own stains show beside the fluid, as in earlier versions. Needs WallBlood and CeilingBlood on (otherwise walls and ceilings would be left with no blood). Also in the game's Settings > Gore. Changes apply while the game is running.");
         DebugLog = c.Bind("General", "DebugLog", false, "Log tile, deposit and timing information every few seconds.");
 
-        AtlasSize = c.Bind("Quality", "AtlasSize", 2048, "Size of the simulation atlas in pixels (1024, 2048 or 4096). Max tiles = (AtlasSize/TileRes)^2. 2048 uses about 280 MB of video memory.");
+        AtlasSize = c.Bind("Quality", "AtlasSize", 2048, "Size of the simulation atlas in pixels (1024, 2048 or 4096). Max tiles = (AtlasSize/TileRes)^2: how many 1 m patches of live (flowing) blood there can be at once. 2048 uses about 280 MB of video memory, 4096 about 1.1 GB and more GPU time. Also in the game's Settings > Gore. Applies after restarting the game.");
+        StainPatches = c.Bind("Quality", "StainPatches", 1024, "How many more patches (TileSize square) of old blood are kept on show as dried stains once the live fluid needs their place (256, 1024 or 4096; ~16, 64 or 256 MB of video memory). Also in the game's Settings > Gore. Applies from the next level load.");
         TileRes = c.Bind("Quality", "TileRes", 128, "Cells across one tile (64, 128 or 256). Cell size = TileSize / TileRes.");
         TileSize = c.Bind("Quality", "TileSize", 1.0f, "Width of one simulated floor tile in metres.");
         BakeRaysPerFrame = c.Bind("Quality", "BakeRaysPerFrame", 4096, "Raycasts per frame used to scan the floor shape under new tiles.");

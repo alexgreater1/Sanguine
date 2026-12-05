@@ -58,6 +58,16 @@ internal static class GameHooks
         }
         try
         {
+            var m = AccessTools.Method(typeof(LabEffects), nameof(LabEffects.Explosion));
+            if (m == null) throw new MissingMethodException("LabEffects.Explosion");
+            h.Patch(m, prefix: new HarmonyMethod(typeof(GameHooks), nameof(ExplosionPrefix)));
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning($"Sanguine: can't see explosions (they won't splash pools): {e.Message}");
+        }
+        try
+        {
             var m = AccessTools.Method(typeof(LabEffects), nameof(LabEffects.Hang));
             if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(GameHooks), nameof(HangPrefix)));
         }
@@ -451,6 +461,14 @@ internal static class GameHooks
             if (BulletHits.Count < 64 && hit.normal.y > 0.5f) BulletHits.Add(hit.point);
         }
         catch { /* never disturb the game's bullets */ }
+    }
+
+    // Explosions (0.6.3): pools round them burst. Names must match LabEffects.Explosion's parameters.
+    internal static readonly System.Collections.Generic.List<Vector3> Blasts = new();
+    private static void ExplosionPrefix(Vector3 at)
+    {
+        try { if (Blasts.Count < 16) Blasts.Add(at); }
+        catch { /* never disturb the game's explosions */ }
     }
 
     // Names must match LabEffects.Hang's parameters.

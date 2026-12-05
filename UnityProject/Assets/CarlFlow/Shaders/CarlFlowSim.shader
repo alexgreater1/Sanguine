@@ -840,5 +840,43 @@ Shader "Hidden/CarlFlow/Sim"
             float4 frag(v2f i) : SV_Target { return tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0)); }
             ENDCG
         }
+
+        // 13: STAINOUT (0.6.3) ---------------------------------------------------------
+        //    A recycled tile's blood as it is drawn (show: depth + residue, m) into the ghost
+        //    atlas's g channel, in mm, so the ghost keeps showing it as a dried stain.
+        Pass
+        {
+            ColorMask G
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 frag(v2f i) : SV_Target
+            {
+                float2 s = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0)).rg;
+                return float4(0, (max(s.x, 0) + max(s.y, 0)) * 1000.0, 0, 0);
+            }
+            ENDCG
+        }
+
+        // 14: STAININ (0.6.3) ----------------------------------------------------------
+        //    A tile made again where a ghost lies takes its stain back: the ghost's g (mm) into
+        //    the state's dried stain (y, m).
+        Pass
+        {
+            ColorMask G
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 frag(v2f i) : SV_Target
+            {
+                float g = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0)).g;
+                return float4(0, max(g, 0) * 0.001, 0, 0);
+            }
+            ENDCG
+        }
     }
 }

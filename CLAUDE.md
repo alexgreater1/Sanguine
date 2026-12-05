@@ -84,7 +84,7 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
 3. Check the hooks still exist (they are installed by name; a missing one only turns its feature
    off and logs a warning): `BloodPools.Deposit`/`Clear`, `LabEffects.LateUpdate`,
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
-   `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
+   `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Explosion` (param `at`), `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
    `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BloodContact.Record` (postfix, param `enter`; body slams), `BodyBlood.Put` (wound pools and
    bloody limbs for smears; parameter names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above), the mop's `LabPlayer` input methods (item 22 below) and
    `LabPlayer.FpArmsPose`/`FpHandWant` (param names h, c, r).
@@ -381,6 +381,24 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    Then thinning pools went brown in patches: the FROTH pass divided the carried oxygen by the depth AFTER drying/draining,
    so a drying film's ox ran to the end of the range (unseen at -1, brown at -2). Now ox = carried / mixed liquid
    (old + in - out + added splats; removals keep the mix). Froth itself still divides by the new depth. Owner: fixed (pushed, untagged).
+26. Blood limit (owner: a Carl bleeding all over the map, drops stopped leaving stains in places). Log: atlas full (256/256 tiles), 3343 recycled: a recycled tile's blood vanished, and AllocIndex refused (blood lost) while every tile had been wet within 5 s. Now ghosts keep showing a recycled tile's blood as a dried stain: ghost atlas RGHalf (r = luminol trace, g = show depth + residue in mm, sim pass 13 STAINOUT from showRT), shader Hidden/CarlFlow/Stain (CarlFlowStain.shader, Lambert alpha:fade, Geometry+19, dried colour as the surface shader's), ghosts always active with sharedMaterials stain / stain + glow / glow (ApplyGhostLook; Ghost.Stained off after the clear-blood key, ClearGhostStains); a tile made again there gets the stain back into sCur/sNext.y (pass 14 STAININ). Settings StainPatches (256 / 1024 / 4096, ghost atlas re-made at ClearAll) and the existing AtlasSize (64 / 256 / 1024 live tiles, restart), menu rows "Live blood patches" / "Old stains kept" (IntChoice). AllocIndex waits 1 s (was 5). SystemInfo.maxTextureSize is stripped: don't use. Status "ghost patches (old blood kept as stains) N/cap". Owner: better, but blood still cut off in a straight line at a tile edge: tiles count as wet (LastWet) while they hold ANY liquid (stats read), so with blood everywhere none was ever recycled and new tiles were refused. Now Tile.LastFed (AddSplat with amp > 0); AllocIndex takes the longest-dry tile (>= 1 s), else the one unfed >= 2 s with the best min(unfed, 60) + 2 x distance from viewCam, its liquid frozen into its ghost stain. Status "full atlas: wet tiles frozen into stains N, new tiles refused M". Owner: fixed.
+27. Lag from bleeding streams: the log's "flying drops drawn" was 0.5-2.3 ms a frame. Every il2cpp array index (Il2CppStructArray
+   indexer) costs native calls (object pointer, length), and each drop did ~21 (read + 4 vertices x 5 arrays). Now the drop mesh is
+   built in managed arrays and copied in with one memcpy each (CopyIn; header = 4 pointers, checked once: RawArraysOk), and the
+   game's drops are read straight from memory (rawDrops, checked once vs the indexer). DebugLog: "droplet mesh copied in one go",
+   "game droplets read straight from memory" (else the old way). Use the same trick for any other hot loop over il2cpp arrays.
+   Next suspects in the owner's log: "wound pools" 0.4-1.5 ms (test feature), "floor scans" spikes. Owner: solved the lag, steady 144 fps (the game's cap).
+28. Orange squares/specks where streams hit a pool: ripple slopes (_CFWaveTex) were unclamped, a drop's one-cell hit made a
+   near-vertical kink whose screen-space reflection mirrored the far orange floor marking. Surface shader: ripple slope held to
+   0.45 (length of the wave gradient), and floor SSR rays must go up (R.y >= 0.03, was -0.2). Owner: fixed.
+29. Harder hits splash pools more (owner: by weapon and by fall height, and more than fine droplets). Splash() -> SplashK(at, k,
+   drift, radius, wet, tile): k = -vel.y / 3.5 up to 4 (was 2) for things falling in; bullets k = 1.7 x sqrt(MuzzleEnergy /
+   Pellets / 500 J) (player's `CurrentWeapon`, RangedWeaponDefinition; 0.8..4; DebugLog "gun X: muzzle energy ..."), explosions
+   (new prefix on `LabEffects.Explosion(at, normal, grounded)`, GameHooks.Blasts): 13 spots within 1.1 m, k 5 / 4 / 2.8. Ring drops
+   up to 4.5 + 2.5k mm (Spurt past 6 mm), up to 90; fingers from k 0.9: 3-5 Spurt beads in a line with their own Launch source
+   (0x3C000000+), so AddStreams draws them as one jet (its sort now breaks same-age ties by position along velocity); streaks
+   (SmearLine, 3 pieces + tip drop) from k 1.4. Everything capped by what the pool round it holds (60 %). FlyBudget 150, 90/s
+   (was 60). Status "explosion splashes N, splash fingers N, hardest splash k". Owner: works (pushed).
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`

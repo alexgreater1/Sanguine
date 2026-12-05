@@ -20,7 +20,8 @@ internal sealed class Tile
     public float[] Off;                                // walls: how far each cell's surface stands out from the plane (m)
     public int BakeRow;
     public bool Ready;
-    public float LastWet;
+    public float LastWet;                              // last time it held any liquid
+    public float LastFed = Time.time;                  // last time blood was laid on it (0.6.3)
     public int PushQuietUntil;                         // frame: nothing movable was over it, look again then
     public float MaxDepth;                             // deepest liquid in the tile at the last stats read
     public readonly int BornFrame = Time.frameCount;   // a GPU read asked for before this saw the slot's old tile
@@ -265,6 +266,13 @@ internal sealed partial class FlowCore
                 else ghostMat = new Material(ghostShader) { hideFlags = HideFlags.HideAndDontSave };
             }
             catch (Exception e) { Plugin.L.LogWarning($"Sanguine: luminol only on live tiles (ghost shader did not load): {e.Message}"); }
+            try
+            {
+                var stainShader = NativeLoad.LoadShader(bundle, "CarlFlowStain", "Hidden/CarlFlow/Stain");
+                if (stainShader == null || !stainShader.isSupported) Plugin.L.LogWarning("Sanguine: stain shader missing or unsupported (recycled patches lose their blood)");
+                else stainMat = new Material(stainShader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            catch (Exception e) { Plugin.L.LogWarning($"Sanguine: recycled patches lose their blood (stain shader did not load): {e.Message}"); }
             bundle.Unload(false);
 
             R = Pow2(Math.Clamp(Settings.TileRes.Value, 32, 256));
@@ -534,13 +542,14 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, drops landing hard {fallSplashesSinceLog}, ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {PortalStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
+            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (full atlas: wet tiles frozen into stains {tilesFrozenWet}, new tiles refused {tilesRefused}; wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, explosion splashes {blastSplashesSinceLog}, splash fingers {splashFingersSinceLog}, hardest splash {splashMostK:0.#}, drops landing hard {fallSplashesSinceLog},ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {PortalStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
-            pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0; pushLooksSinceLog = pushCollidersSinceLog = pushMovableSinceLog = 0; pushFramesSinceLog = 0;
+            tilesFrozenWet = tilesRefused = 0;
+            pushersSinceLog = splashesSinceLog = smearDropsSinceLog = frothDropsSinceLog = 0; splashMostK = 0f; pushLooksSinceLog = pushCollidersSinceLog = pushMovableSinceLog = 0; pushFramesSinceLog = 0;
             ResetWoundCounters();
             ResetMouthCounters();
-            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = fallSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingContactsSinceLog = ceilingDripsSinceLog = 0;
+            dripsSinceLog = spillsSinceLog = faceSpillsSinceLog = wallHitsSinceLog = flightsSinceLog = printsSinceLog = bulletSplashesSinceLog = blastSplashesSinceLog = splashFingersSinceLog = fallSplashesSinceLog = wallSmearsSinceLog = wallContactsSinceLog = ceilingContactsSinceLog = ceilingDripsSinceLog = 0;
             drippedMlSinceLog = 0f;
             Droplets.Launched = 0;
             dripsNotFollowed = 0;
@@ -714,14 +723,44 @@ internal sealed partial class FlowCore
     private int AllocIndex()
     {
         if (free.Count > 0) return free.Pop();
-        // full: recycle the tile that has been dry the longest
-        Tile oldest = null;
+        // Full: recycle the tile that has been dry the longest (its blood stays on show as a stain,
+        // FlowCore.Ghosts.cs). 0.6.3: with blood all over the map every tile still held some liquid
+        // (pools take minutes to dry), so none was ever given up: new blood was lost and flows
+        // stopped dead at the edge of a tile that couldn't be made. Now, with none dry, the one
+        // left alone (nothing laid on it) longest and furthest from the view goes, its liquid
+        // frozen into its stain.
+        float now = Time.time;
+        Vector3 eye = default;
+        bool haveEye = false;
+        try { if (viewCam != null) { eye = viewCam.transform.position; haveEye = true; } } catch { }
+        Tile best = null;
+        float bestScore = float.MinValue;
         foreach (var t in slots)
-            if (t != null && t.Ready && (oldest == null || t.LastWet < oldest.LastWet)) oldest = t;
-        if (oldest == null || Time.time - oldest.LastWet < 5f) return -1;
-        Release(oldest);
-        return oldest.Index;
+        {
+            if (t == null || !t.Ready) continue;
+            float dry = now - t.LastWet, quiet = now - t.LastFed;
+            float score;
+            if (dry >= 1f) score = 1e6f + dry;
+            else if (quiet >= 2f)
+            {
+                float dist = 0f;
+                if (haveEye)
+                {
+                    var c = t.IsWall ? t.Origin + (t.U + t.V) * (S * 0.5f) : new Vector3(t.X0 + S * 0.5f, t.BaseY, t.Z0 + S * 0.5f);
+                    dist = Vector3.Distance(c, eye);
+                }
+                score = Math.Min(quiet, 60f) + dist * 2f;
+            }
+            else continue;
+            if (score > bestScore) { bestScore = score; best = t; }
+        }
+        if (best == null) { tilesRefused++; return -1; }
+        if (now - best.LastWet < 1f) tilesFrozenWet++;
+        Release(best);
+        return best.Index;
     }
+
+    private int tilesRefused, tilesFrozenWet;
 
     private void Release(Tile t)
     {
@@ -807,6 +846,7 @@ internal sealed partial class FlowCore
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
+        ClearGhostStains();                                   // (luminol still finds them)
         ClearPortals();
         ClearBasins();
         slamLandings.Clear();
@@ -1082,6 +1122,7 @@ internal sealed partial class FlowCore
             ez = tz * R + t.LocalV(e) / cell;
         }
         splatA.Add(new Vector4(cx, cz, sigPx, amp));
+        if (amp > 0f) t.LastFed = Time.time;
         splatB.Add(new Vector4(t.Index, PackFrothOx(froth), ex, ez));
         if (froth > 0.01f) frothActive = true;
     }
@@ -2191,31 +2232,102 @@ internal sealed partial class FlowCore
     // light tap flicks a few droplets, a body or the player landing in a deep pool blasts out a
     // crown of droplets several centimetres to half a metre, and that blood comes out of the pool.
     private void Splash(Vector3 at, Vector3 vel, float radius, float wetHere = 0.001f, Tile tile = null)
+        => SplashK(at, Math.Clamp(-vel.y / 3.5f, 0.4f, 4f), new Vector3(vel.x, 0f, vel.z) * 0.3f, radius, wetHere, tile);
+
+    // k = how hard: ~0.4 a tap, 1 a body dropped in, 2-4 a long fall or a rifle round, 5 a blast
+    // (0.6.3, owner: harder hits should splash much more, and not only fine droplets). Besides the
+    // ring of drops (now up to ~2 cm blobs as k grows), hard hits throw fingers: a few drops in a
+    // line with their own stream key, drawn as one jet that stretches and breaks up in the air,
+    // and streaks flung across the floor round the pool. All of it comes out of the pool.
+    private int splashSource, splashFingersSinceLog;
+    private float splashMostK;
+    private void SplashK(Vector3 at, float k, Vector3 drift, float radius, float wetHere, Tile tile)
     {
-        float k = Math.Clamp(-vel.y / 3.5f, 0.4f, 2f);
-        float size = Math.Clamp(radius / 0.12f, 0.6f, 2.5f);
+        float size = Math.Clamp(radius / 0.12f, 0.6f, 3f);
         float pool = Math.Clamp(wetHere / 0.0015f, 0.3f, 1.6f);
-        var drift = new Vector3(vel.x, 0f, vel.z) * 0.3f;
-        int n = Math.Min(48, (int)((8 + 12 * k) * size * pool) + rng.Next(5));
+        splashMostK = Math.Max(splashMostK, k);
+        // what the pool round it can give (it can't throw more than it holds)
+        float reach = Math.Clamp(radius + 0.1f + 0.06f * k, 0.1f, 0.6f);
+        float avail = wetHere * MathF.PI * reach * reach * 1e6f / Math.Max(Settings.VolumeScale.Value, 1e-3f);
+        float budget = Math.Max(0.5f, avail * 0.6f);
         float thrown = 0f;
-        for (int i = 0; i < n; i++)
+
+        // the ring: mostly small drops, bigger ones the harder it hit
+        int n = Math.Min(90, (int)((8 + 12 * k) * size * pool) + rng.Next(5));
+        float dMax = Math.Min(0.0045f + 0.0025f * k, 0.02f);
+        for (int i = 0; i < n && thrown < budget; i++)
         {
             float a = (float)(rng.NextDouble() * Math.PI * 2);
             var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
             float r = (float)rng.NextDouble();
-            float d = 0.0015f + 0.0045f * r * r;                                   // 1.5-6 mm, mostly small
+            float d = 0.0015f + dMax * r * r * r;                                  // mostly small, a few blobs
             float ml = d * d * d * 5.2e5f;                                         // a sphere of that size, in ml
             thrown += ml;
+            float kk = Math.Min(k, 2.5f);                                          // past that: more, not faster
             if (FlyBudget())
             {
                 var p0 = at + dir * (radius * 0.7f) + Vector3.up * 0.01f;
-                var v0 = dir * ((0.8f + 2.2f * (float)rng.NextDouble()) * k)
-                       + Vector3.up * ((1.0f + 2.0f * (float)rng.NextDouble()) * k) + drift;
-                if (Droplets.Launch(p0, v0, d, BloodDroplets.Kind.Spray, ml)) continue;
+                var v0 = dir * ((0.8f + 2.2f * (float)rng.NextDouble()) * kk)
+                       + Vector3.up * ((1.0f + 2.0f * (float)rng.NextDouble()) * kk) + drift;
+                if (Droplets.Launch(p0, v0, d, d > 0.006f ? BloodDroplets.Kind.Spurt : BloodDroplets.Kind.Spray, ml)) continue;
             }
             // no droplet to spare: put it straight where it would have landed
-            float dist = radius + 0.03f + (float)rng.NextDouble() * 0.4f * k;
+            float dist = radius + 0.03f + (float)rng.NextDouble() * 0.4f * kk;
             Route(at + dir * dist + drift * 0.3f, ml);
+        }
+
+        // fingers: jets of blood thrown up and out
+        if (k >= 0.9f)
+        {
+            int fingers = Math.Min(12, (int)((1f + 2.2f * (k - 0.9f)) * MathF.Sqrt(size) * pool + (float)rng.NextDouble()));
+            for (int f = 0; f < fingers && thrown < budget; f++)
+            {
+                float a = (float)(rng.NextDouble() * Math.PI * 2);
+                var dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                float up = 0.6f + 0.9f * (float)rng.NextDouble();                 // 30-55 degrees up
+                float speed = (1.3f + 1.3f * (float)rng.NextDouble()) * MathF.Pow(Math.Min(k, 4f), 0.6f);
+                var v = (dir + Vector3.up * up).normalized * speed + drift;
+                int src = 0x3C000000 + (splashSource++ & 0xFFFFF);                // its own stream key
+                int beads = 3 + rng.Next(3);
+                var p0 = at + dir * (radius * 0.5f) + Vector3.up * 0.008f;
+                for (int j = 0; j < beads; j++)
+                {
+                    if (!FlyBudget()) break;
+                    // the front of the jet goes out first and fastest; the tip is the heaviest bead
+                    float d = j == 0 ? 0.004f + 0.002f * Math.Min(k, 3f) : 0.0025f + 0.0015f * (float)rng.NextDouble();
+                    float ml = d * d * d * 5.2e5f;
+                    thrown += ml;
+                    var pj = p0 + v.normalized * (0.012f * (beads - 1 - j));
+                    var vj = v * (1f - 0.1f * j);
+                    if (!Droplets.Launch(pj, vj, d, BloodDroplets.Kind.Spurt, ml, src)) { Route(at + dir * (radius + 0.1f * k), ml); break; }
+                }
+                splashFingersSinceLog++;
+            }
+        }
+
+        // a hard hit also flings streaks across the floor past the pool's edge
+        if (k >= 1.4f && thrown < budget)
+        {
+            int streaks = Math.Min(10, 1 + (int)((k - 1.2f) * 2.5f * pool));
+            float streakMl = Math.Min(budget - thrown, 0.4f * k * streaks) / streaks;
+            float a0 = (float)(rng.NextDouble() * Math.PI * 2);
+            for (int i = 0; i < streaks; i++)
+            {
+                float a = a0 + i * MathF.PI * 2f / streaks + Gauss() * 0.4f;
+                float len = (0.05f + 0.07f * Math.Min(k, 5f)) * (0.5f + (float)rng.NextDouble());
+                var cur = at + new Vector3(MathF.Cos(a), 0f, MathF.Sin(a)) * (radius + 0.02f);
+                var dir = Vector3.zero;
+                for (int s = 0; s < 3; s++)
+                {
+                    a += Gauss() * 0.15f;
+                    dir = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                    var next = cur + dir * (len / 3f);
+                    SmearLine(cur, next, streakMl * (0.4f - 0.1f * s), 0.009f - 0.002f * s);
+                    cur = next;
+                }
+                Route(cur + dir * 0.006f, streakMl * 0.1f, 0f, 0.006f);
+                thrown += streakMl;
+            }
         }
         // the blood thrown out leaves a brief hollow in the pool where it hit
         if (tile != null && tile.Ready && thrown > 0f)
@@ -2233,27 +2345,71 @@ internal sealed partial class FlowCore
     private void ProcessBulletHits()
     {
         var hits = GameHooks.BulletHits;
-        if (hits.Count == 0) return;
+        var blasts = GameHooks.Blasts;
+        if (hits.Count == 0 && blasts.Count == 0) return;
         if (Settings.Splashes.Value)
+        {
+            // (0.6.3) how hard: the player's gun's muzzle energy per round (per pellet for shotguns),
+            // 9 mm (~500 J) about as before; NPC shots are taken as the player's gun too
+            float k = hits.Count > 0 ? BulletSplashK() : 0f;
             foreach (var p in hits)
             {
                 var t = FindNear(Cell(p.x), Cell(p.z), p.y, 0.3f);
                 if (t == null || !t.Ready || t.IsWall) continue;
                 float wet = WetAt(t, p);
                 if (wet < 0.0003f) continue;
-                Splash(p, new Vector3(0f, -6f, 0f), 0.03f, wet, t);
+                SplashK(p, k * (0.85f + 0.3f * (float)rng.NextDouble()), Vector3.zero, 0.03f + 0.01f * k, wet, t);
                 bulletSplashesSinceLog++;
             }
+            // explosions: every pool within 1.5 m bursts, harder the closer
+            foreach (var b in blasts)
+            {
+                for (int i = 0; i < 13; i++)
+                {
+                    float r = i == 0 ? 0f : (i < 7 ? 0.5f : 1.1f);
+                    float a = i * 1.047f + (i < 7 ? 0f : 0.52f);
+                    var p = b + new Vector3(MathF.Cos(a) * r, 0f, MathF.Sin(a) * r);
+                    var t = FindNear(Cell(p.x), Cell(p.z), p.y, 0.6f);
+                    if (t == null || !t.Ready || t.IsWall) continue;
+                    float wet = WetAt(t, p);
+                    if (wet < 0.0003f) continue;
+                    var outward = r > 0f ? new Vector3(p.x - b.x, 0f, p.z - b.z).normalized * 1.5f : Vector3.zero;
+                    SplashK(p, r == 0f ? 5f : (r < 1f ? 4f : 2.8f), outward, 0.12f, wet, t);
+                    blastSplashesSinceLog++;
+                }
+            }
+        }
         hits.Clear();
+        blasts.Clear();
     }
+    private int blastSplashesSinceLog;
 
-    // at most ~60 extra flying droplets a second from CarlFlow, so it never floods the game's
-    // droplet system (and droplets landing can never set off an endless chain of new ones)
-    private float flyTokens = 60f, flyRefillAt;
+    private float BulletSplashK()
+    {
+        float e = 500f; int pellets = 1;
+        try
+        {
+            var w = player != null && !player.WasCollected ? player.CurrentWeapon : null;
+            if (w != null) { e = w.MuzzleEnergy; pellets = Math.Max(1, w.Pellets); }
+            if (Settings.DebugLog.Value && w != null && (w.Pointer != loggedWeapon))
+            {
+                loggedWeapon = w.Pointer;
+                Plugin.L.LogInfo($"Sanguine: gun {w.DisplayName}: muzzle energy {w.MuzzleEnergy:0.#}, pellets {w.Pellets} -> pool splash strength {1.7f * MathF.Sqrt(Math.Max(e, 1f) / pellets / 500f):0.##}");
+            }
+        }
+        catch { /* no gun: as a pistol */ }
+        if (!(e > 0f) || float.IsNaN(e)) e = 500f;
+        return Math.Clamp(1.7f * MathF.Sqrt(e / pellets / 500f), 0.8f, 4f);
+    }
+    private IntPtr loggedWeapon;
+
+    // at most ~90 extra flying droplets a second from CarlFlow (150 at once), so it never floods
+    // the game's droplet system (and droplets landing can never set off an endless chain of new ones)
+    private float flyTokens = 150f, flyRefillAt;
     private bool FlyBudget()
     {
         float now = Time.time;
-        if (now > flyRefillAt) { flyTokens = Math.Min(60f, flyTokens + (now - flyRefillAt) * 60f); flyRefillAt = now; }
+        if (now > flyRefillAt) { flyTokens = Math.Min(150f, flyTokens + (now - flyRefillAt) * 90f); flyRefillAt = now; }
         if (!Droplets.Available || flyTokens < 1f) return false;
         flyTokens -= 1f;
         return true;

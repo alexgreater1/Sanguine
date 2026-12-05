@@ -28,6 +28,14 @@ internal sealed partial class FlowCore
     private Il2CppStructArray<Vector3> dropPos, dropNor;
     private Il2CppStructArray<Vector4> dropTan;
     private Il2CppStructArray<Vector2> dropUv, dropUv2;     // uv2.x = oxygen (-1 venous .. +1 arterial)
+    // 0.6.3: the mesh is built in these managed arrays and copied into the il2cpp ones above in one
+    // go (CopyIn); each il2cpp array index costs a few native calls (object, length), and a drop
+    // wrote 20 of them, so heavy bleeding (streams) spent ~1-2 ms a frame on that alone
+    private Vector3[] mPos, mNor;
+    private Vector4[] mTan;
+    private Vector2[] mUv, mUv2;
+    private static int rawArrays;                          // 0 unchecked, 1 straight memory copies work, -1 use the indexers
+    private static int rawDrops;                           // the same for reading the game's drops
     private Renderer gameDropRenderer;                     // the game's droplet particles, hidden while ours draw
     private bool dropsBroken, dropsShown;
     private int dropsDrawnMax, bigDropsLogged;
@@ -36,7 +44,7 @@ internal sealed partial class FlowCore
 
     private bool FluidDropsWanted => dropMat != null && !dropsBroken && AllBloodActive && Settings.FluidDroplets.Value;
 
-    private void UpdateDrops(LabEffects fx)
+    private unsafe void UpdateDrops(LabEffects fx)
     {
         BloodDroplets bd = null;
         try { bd = fx.Droplets; } catch { /* no droplets this level */ }
@@ -78,9 +86,18 @@ internal sealed partial class FlowCore
             float lx = float.MaxValue, ly = float.MaxValue, lz = float.MaxValue;
             float hx = float.MinValue, hy = float.MinValue, hz = float.MinValue;
             int drawn = 0;
+            // the game's drops read straight from the array's memory (checked once against the indexer)
+            if (rawDrops == 0)
+            {
+                var r0 = ((BloodDroplets.Drop*)((byte*)arr.Pointer + IntPtr.Size * 4))[0];
+                var i0 = arr[0];
+                rawDrops = r0.P == i0.P && r0.V == i0.V && r0.Age == i0.Age && r0.Diameter == i0.Diameter ? 1 : -1;
+                Plugin.L.LogInfo($"Sanguine: game droplets read {(rawDrops > 0 ? "straight from memory" : "through the indexer (memory layout differs)")}");
+            }
+            BloodDroplets.Drop* raw = rawDrops > 0 ? (BloodDroplets.Drop*)((byte*)arr.Pointer + IntPtr.Size * 4) : null;
             for (int i = 0; i < n; i++)
             {
-                var d = arr[i];
+                var d = raw != null ? raw[i] : arr[i];
                 float dia = d.Diameter;
                 var kind = d.Kind;
                 if (Settings.DebugLog.Value && bigDropsLogged < 6 && d.Age < 0.05f && (kind == BloodDroplets.Kind.Puff || dia > 0.012f))
@@ -137,11 +154,17 @@ internal sealed partial class FlowCore
             if (drawn == 0) { HideOwnDrops(); return; }
             // quads used last frame and not now: collapsed to nothing (the rest still are)
             var corner = new Vector3(lx, ly, lz);
-            for (int q = drawn * 4; q < Math.Min(dropsInMesh, dropCap) * 4; q++)
+            int used = Math.Max(drawn, Math.Min(dropsInMesh, dropCap));
+            for (int q = drawn * 4; q < used * 4; q++)
             {
-                dropPos[q] = corner;
-                dropUv[q] = default;
+                mPos[q] = corner;
+                mUv[q] = default;
             }
+            CopyIn(mPos, dropPos, used * 4);
+            CopyIn(mNor, dropNor, used * 4);
+            CopyIn(mTan, dropTan, used * 4);
+            CopyIn(mUv, dropUv, used * 4);
+            CopyIn(mUv2, dropUv2, used * 4);
             dropsInMesh = drawn;
             dropMesh.vertices = dropPos;
             dropMesh.normals = dropNor;
@@ -164,11 +187,34 @@ internal sealed partial class FlowCore
 
     private void SetDropVertex(int i, Vector3 p, Vector3 a, Vector3 b, float along, float across, Vector3 nrm, float u, float v, float ox)
     {
-        dropPos[i] = new Vector3(p.x + a.x * along + b.x * across, p.y + a.y * along + b.y * across, p.z + a.z * along + b.z * across);
-        dropNor[i] = nrm;
-        dropTan[i] = new Vector4(a.x, a.y, a.z, 1f);               // with the normal: bitangent = b
-        dropUv[i] = new Vector2(u, v);
-        dropUv2[i] = new Vector2(ox, 0f);
+        mPos[i] = new Vector3(p.x + a.x * along + b.x * across, p.y + a.y * along + b.y * across, p.z + a.z * along + b.z * across);
+        mNor[i] = nrm;
+        mTan[i] = new Vector4(a.x, a.y, a.z, 1f);                  // with the normal: bitangent = b
+        mUv[i] = new Vector2(u, v);
+        mUv2[i] = new Vector2(ox, 0f);
+    }
+
+    // the first n elements of a managed array into an il2cpp one: one memory copy (header: klass,
+    // monitor, bounds, length = 4 pointers on 64-bit; checked once by RawArraysOk), else element by element
+    private static unsafe void CopyIn<T>(T[] src, Il2CppStructArray<T> dst, int n) where T : unmanaged
+    {
+        if (n <= 0) return;
+        if (rawArrays > 0)
+        {
+            long bytes = (long)n * sizeof(T);
+            fixed (T* s = src) Buffer.MemoryCopy(s, (byte*)dst.Pointer + IntPtr.Size * 4, bytes, bytes);
+        }
+        else for (int i = 0; i < n; i++) dst[i] = src[i];
+    }
+
+    private static unsafe void RawArraysOk(Il2CppStructArray<Vector3> a)
+    {
+        if (rawArrays != 0 || a.Length < 2) return;
+        var probe = new Vector3(1.25f, -2.5f, 3.75f);
+        *(Vector3*)((byte*)a.Pointer + IntPtr.Size * 4 + sizeof(Vector3)) = probe;
+        rawArrays = a[1] == probe ? 1 : -1;
+        a[1] = default;
+        Plugin.L.LogInfo($"Sanguine: droplet mesh {(rawArrays > 0 ? "copied in one go" : "copied element by element (memory layout differs)")}");
     }
 
     // ---- streams (0.5.9): fast bleeding drawn as a continuous jet, not a string of beads ----
@@ -192,7 +238,11 @@ internal sealed partial class FlowCore
     {
         int pieces = 0, flow = 0;
         if (streamPts.Count < 2) return drawn;
-        streamPts.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key) : x.Age.CompareTo(y.Age));
+        // same age (a splash's finger, launched in one go): the one further along its motion last,
+        // as an older drop would be, so it is found as the one ahead
+        streamPts.Sort((x, y) => x.Key != y.Key ? x.Key.CompareTo(y.Key)
+                               : x.Age != y.Age ? x.Age.CompareTo(y.Age)
+                               : Vector3.Dot(x.P, x.V).CompareTo(Vector3.Dot(y.P, y.V)));
         int count = streamPts.Count;
         for (int i = 0; i < count - 1 && drawn < dropCap; i++)
         {
@@ -259,8 +309,8 @@ internal sealed partial class FlowCore
             const float f = StreamWidth * 1.15f;
             for (int q = s.Q * 4; q < s.Q * 4 + 4; q++)
             {
-                var v = dropPos[q];
-                dropPos[q] = new Vector3(s.P.x + (v.x - s.P.x) * f, s.P.y + (v.y - s.P.y) * f, s.P.z + (v.z - s.P.z) * f);
+                var v = mPos[q];
+                mPos[q] = new Vector3(s.P.x + (v.x - s.P.x) * f, s.P.y + (v.y - s.P.y) * f, s.P.z + (v.z - s.P.z) * f);
             }
         }
         if (pieces > streamPiecesMax) streamPiecesMax = pieces;
@@ -300,6 +350,12 @@ internal sealed partial class FlowCore
         dropTan = new Il2CppStructArray<Vector4>(cap * 4);
         dropUv = new Il2CppStructArray<Vector2>(cap * 4);
         dropUv2 = new Il2CppStructArray<Vector2>(cap * 4);
+        mPos = new Vector3[cap * 4];
+        mNor = new Vector3[cap * 4];
+        mTan = new Vector4[cap * 4];
+        mUv = new Vector2[cap * 4];
+        mUv2 = new Vector2[cap * 4];
+        RawArraysOk(dropPos);
         var tri = new int[cap * 6];
         for (int q = 0; q < cap; q++)
         {

@@ -17,6 +17,7 @@ public static class BuildCarlFlowBundle
     private const string DropsPath = "Assets/CarlFlow/Shaders/CarlFlowDrops.shader";
     private const string MopPath = "Assets/CarlFlow/Shaders/CarlFlowMop.shader";
     private const string GhostPath = "Assets/CarlFlow/Shaders/CarlFlowGhost.shader";
+    private const string StainPath = "Assets/CarlFlow/Shaders/CarlFlowStain.shader";
 
     [MenuItem("Sanguine/Build Bundle")]
     public static void Build()
@@ -43,7 +44,7 @@ public static class BuildCarlFlowBundle
         var build = new AssetBundleBuild
         {
             assetBundleName = "carlflow.bundle",
-            assetNames = new[] { SimPath, SurfacePath, BlobPath, PrintPath, DropsPath, MopPath, GhostPath },
+            assetNames = new[] { SimPath, SurfacePath, BlobPath, PrintPath, DropsPath, MopPath, GhostPath, StainPath },
             addressableNames = new[] { "CarlFlowSim", "CarlFlowSurface", "CarlFlowBlob", "CarlFlowPrint", "CarlFlowDrops", "CarlFlowMop", "CarlFlowGhost" }
         };
         var manifest = BuildPipeline.BuildAssetBundles(temp, new[] { build },
