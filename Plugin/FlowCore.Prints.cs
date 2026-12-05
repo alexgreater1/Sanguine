@@ -24,6 +24,11 @@ internal sealed partial class FlowCore
     private readonly List<(GameObject Go, MeshRenderer Renderer)> prints = new();
     private MaterialPropertyBlock printBlock;
     private int nextPrint;
+    // each print's place and look, kept so the mop can wipe them (MopWipePrints)
+    private readonly Vector3[] printAt = new Vector3[MaxPrints];
+    private readonly Vector4[] printInfo = new Vector4[MaxPrints], printAgeOf = new Vector4[MaxPrints];
+    private readonly bool[] printOn = new bool[MaxPrints];
+    private int printsWipedSinceLog;
 
     private LabPlayer player;
     private float playerLookAt = -99f;
@@ -168,6 +173,7 @@ internal sealed partial class FlowCore
         bool paws = pawsWanted ?? UsePaws();
         GameObject go;
         MeshRenderer mr;
+        int slot;
         if (prints.Count < MaxPrints)
         {
             go = new GameObject("CarlFlowPrint");
@@ -181,9 +187,11 @@ internal sealed partial class FlowCore
             mr.lightProbeUsage = LightProbeUsage.Off;
             mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
             prints.Add((go, mr));
+            slot = prints.Count - 1;
         }
         else
         {
+            slot = nextPrint;
             (go, mr) = prints[nextPrint];                       // the oldest one moves here
             nextPrint = (nextPrint + 1) % MaxPrints;
         }
@@ -196,8 +204,12 @@ internal sealed partial class FlowCore
         go.transform.localScale = size ?? (paws ? new Vector3(0.2f, 1f, 0.22f) : new Vector3(0.11f, 1f, 0.28f));
         printBlock ??= new MaterialPropertyBlock();
         printBlock.Clear();
-        printBlock.SetVector(Id("_PrintInfo"), new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f));
-        printBlock.SetVector(Id("_PrintAge"), new Vector4(Time.timeSinceLevelLoad, 1f / Math.Max(1f, Settings.OxidiseTime()), 0f, 0f));
+        printInfo[slot] = new Vector4(paws ? 1f : 0f, side, amount, (float)rng.NextDouble() * 10f);
+        printAgeOf[slot] = new Vector4(Time.timeSinceLevelLoad, 1f / Math.Max(1f, Settings.OxidiseTime()), 0f, 0f);
+        printAt[slot] = at;
+        printOn[slot] = true;
+        printBlock.SetVector(Id("_PrintInfo"), printInfo[slot]);
+        printBlock.SetVector(Id("_PrintAge"), printAgeOf[slot]);
         mr.SetPropertyBlock(printBlock);
         go.SetActive(true);
         printsSinceLog++;
@@ -218,5 +230,47 @@ internal sealed partial class FlowCore
     {
         foreach (var pr in prints) if (pr.Go != null) pr.Go.SetActive(false);
         Array.Clear(footLoad, 0, 2);
+        Array.Clear(printOn, 0, printOn.Length);
+    }
+
+    // The mop on the floor, moved from a to b this frame: prints under its head fade (a print's
+    // amount is how solid and how patchy it is drawn) and go once wiped thin; a print takes about
+    // a second under a still mop, less when scrubbed. Returns the blood taken up (ml).
+    private float MopWipePrints(Vector3 a, Vector3 b, float dt, float speed, float reach)
+    {
+        if (printMat == null || printsBroken || dt <= 0f) return 0f;
+        float rate = dt * (1.1f + 2.6f * Math.Min(speed, 1.5f)), taken = 0f;
+        float abx = b.x - a.x, abz = b.z - a.z, ab2 = abx * abx + abz * abz;
+        for (int i = 0; i < prints.Count; i++)
+        {
+            if (!printOn[i]) continue;
+            var p = printAt[i];
+            if (MathF.Abs(p.y - b.y) > 0.15f) continue;
+            float s = ab2 > 1e-8f ? Math.Clamp(((p.x - a.x) * abx + (p.z - a.z) * abz) / ab2, 0f, 1f) : 1f;
+            float dx = p.x - (a.x + abx * s), dz = p.z - (a.z + abz * s);
+            float d2 = dx * dx + dz * dz;
+            if (d2 > reach * reach) continue;
+            float k = 1f - 0.6f * d2 / (reach * reach);                  // fullest under the middle of the head
+            var info = printInfo[i];
+            float was = info.z;
+            info.z = Math.Max(0f, info.z - rate * k);
+            taken += (was - info.z) * 1.5f;
+            var (go, mr) = prints[i];
+            if (go == null || mr == null) { printOn[i] = false; continue; }
+            if (info.z < 0.05f)
+            {
+                go.SetActive(false);
+                printOn[i] = false;
+                printsWipedSinceLog++;
+                continue;
+            }
+            printInfo[i] = info;
+            printBlock ??= new MaterialPropertyBlock();
+            printBlock.Clear();
+            printBlock.SetVector(Id("_PrintInfo"), info);
+            printBlock.SetVector(Id("_PrintAge"), printAgeOf[i]);
+            mr.SetPropertyBlock(printBlock);
+        }
+        return taken;
     }
 }

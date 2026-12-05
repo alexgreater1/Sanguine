@@ -82,7 +82,8 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    `BloodDroplets.Emit` (parameter NAMES must match the prefix), `LabEffects.Deposit`,
    `LabEffects.Footprint`, `LabEffects.BulletMark`, `LabEffects.Hang`, `LabEffects.Mist`/`MistAt`,
    `LabEffects.SmearEnd`, `BloodShapes.Smear`/`Splat`, `LabEffects.Wipe`/`Print`, `BloodContact.Record` (postfix, param `enter`; body slams), `BodyBlood.Put` (wound pools and
-   bloody limbs for smears; parameter names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above).
+   bloody limbs for smears; parameter names p, ml), `LabHUD.GoreTab` (the menu; plus the row widgets above), the mop's `LabPlayer` input methods (item 22 below) and
+   `LabPlayer.FpArmsPose`/`FpHandWant` (param names h, c, r).
    A hook whose method gained a by-ref game-struct parameter is refused (warning in the log), not a crash.
 4. Things read from the game that a gore overhaul could reshape: `RagdollBody` (Parts, Feet,
    Pelvis, Chest, Head, Injuries), `HitZone` (Region, Body, Blood = BloodContact: Touching,
@@ -352,6 +353,22 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    the level: ..."; status "game stain batches hidden N (+M off the level grid, kept on bodies K, slots rebuilt S)".
    If splatters still show, the game draws them some other way (WallPaint983B, Stain with a parent, MarkRenderers).
    Owner confirmed: fixed (pushed, untagged).
+22. After 0.6.2: mop, a player's report: the gun still fired with the mop out, and the arms held nothing (only the
+   weapon hidden). Call graph (scanner in the session scratchpad: dummy RVAs + E8 calls): `WeaponInput` is only the
+   melee path (MeleeUpdate924); guns go `PlayInput -> GunInput / HandleTrigger -> Fire`. Now prefixes skip WeaponInput,
+   FistInput, GunInput, WheelInput, BowInput993, StunInput1026, LaserInput1015, RopeInput, HandleTrigger, Fire,
+   ChainsawInput1010, PortalFire1006 while the mop is out, for the local player only (`MopPlayerPtr`). Arms: the game's
+   first-person arms (`LabPlayer.FirstPersonSkin`, which Silly Cat's cat arms reuse the bones of) are IK-posed in
+   `FpArmsPose` from per-hand targets `FpHandWant(h, ref c, ref r, ref support)`; a postfix (only inside FpArmsPose,
+   flag set by its prefix/postfix) carries the weapon's grip onto the handle (MopHand: the line from the hand nearer
+   the eye to the other laid along the handle, nearer hand at the mop's hand point; one-handed: view forward). By-ref
+   Vector3/Quaternion/bool are plain structs (SafeToHook allows them). FirstPersonSkin is never hidden with the weapon.
+   DebugLog: first 4 "mop in hand h: weapon grip at ..."; status "weapon input held off by N of 12 hooks (trigger pulls
+   blocked, shots), arms hold it (hand targets moved N)". Owner: works.
+   Owner: the mop didn't clean footprints / paw prints (Sanguine's own CarlFlowPrint decals, not fluid). Now each print's
+   place and _PrintInfo are kept (printAt/printInfo/printAgeOf/printOn); MopOnFloor calls MopWipePrints: prints within
+   1.6 sigma + 10 cm of the head's path lose amount (_PrintInfo.z) at ~1.1/s still, up to ~5/s scrubbed, hidden below
+   0.05; the mop takes 1.5 ml per unit. Status "prints wiped away N". Owner: works (pushed, untagged).
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`

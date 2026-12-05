@@ -32,6 +32,9 @@ internal sealed partial class FlowCore
 
     // while the mop is out the player's weapon is hidden and takes no input (GameHooks.WeaponInputPrefix)
     internal static bool MopHoldsHands;
+    internal static IntPtr MopPlayerPtr;                  // the player holding it (only their input is held off)
+    internal static Vector3 MopClampAt;                   // the handle's bottom end, for the arms (MopHand)
+    private static int mopHandsSet, mopHandsLogged;
     private readonly List<Renderer> mopHidWeapon = new();
     private readonly HashSet<IntPtr> mopHidKeys = new();
     private float mopStroke, mopStrokeT, mopHover;                   // scrubbing: how much (0..1), and its clock
@@ -88,10 +91,11 @@ internal sealed partial class FlowCore
         {
             var rs = player.weaponRenderers;
             if (rs == null) return;
+            IntPtr arms = FpArmsPtr();
             for (int i = 0; i < rs.Length; i++)
             {
                 var r = rs[i];
-                if (r == null || r.forceRenderingOff) continue;     // hidden already (by the game, or by us)
+                if (r == null || r.forceRenderingOff || r.Pointer == arms) continue;      // the arms hold the mop     // hidden already (by the game, or by us)
                 r.forceRenderingOff = true;
                 if (mopHidKeys.Add(r.Pointer)) mopHidWeapon.Add(r);
             }
@@ -171,6 +175,12 @@ internal sealed partial class FlowCore
         mopLoggedMoved = -1;
     }
 
+    private IntPtr FpArmsPtr()
+    {
+        try { var s = player != null ? player.FirstPersonSkin : null; return s != null ? s.Pointer : IntPtr.Zero; }
+        catch { return IntPtr.Zero; }
+    }
+
     private static bool IsSillyCat(Transform t)
     {
         for (int up = 0; up < 2 && t != null; up++, t = t.parent)
@@ -198,6 +208,7 @@ internal sealed partial class FlowCore
         }
         catch { }
         IntPtr mopPtr = mopGo != null ? mopGo.Pointer : IntPtr.Zero;
+        wr.Remove(FpArmsPtr());                                  // the game's first-person arms stay: they hold the mop
         var all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<Renderer>());
         if (all == null) return;
         bool pickLayer = mopHideLayer < 0;
@@ -218,6 +229,7 @@ internal sealed partial class FlowCore
                 var tr = r.transform;
                 if (go.Pointer == mopPtr) kind = -1;
                 // only the weapon goes: the owner wants the arms and body (Silly Cat's cat too) to stay in view
+                else if (rp == FpArmsPtr()) kind = -1;
                 else if ((wr.Contains(rp) || (weapon != null && tr.IsChildOf(weapon))) && !IsSillyCat(tr)) kind = 1;
                 mopRendSeen[rp] = kind >= 0;
             }
@@ -291,6 +303,7 @@ internal sealed partial class FlowCore
                 if (mopOut && KeyPressed(MopKeyOf(Settings.MopWringKey.Value)) && mopMl > 0.5f) mopWring = 1.4f;
             }
             MopHoldsHands = mopOut && player != null;
+            MopPlayerPtr = player != null ? player.Pointer : IntPtr.Zero;
             MopWeaponHidden(MopHoldsHands);
             if (!mopOut || player == null || viewCam == null || !CameraPos(out Vector3 cam)) { HideMop(); return; }
             var ct = viewCam.transform;
@@ -339,7 +352,7 @@ internal sealed partial class FlowCore
                 if (floor) target += up * (lift ? 0.4f : 0.25f);
                 floor = false;
             }
-            if (!mopPlaced) { mopHead = target; mopLastHead = target; mopLastHand = hand; mopPlaced = true; ResetStrands(target, floor); }
+            if (!mopPlaced) { MopClampAt = target + up * MopLift; mopHead = target; mopLastHead = target; mopLastHand = hand; mopPlaced = true; ResetStrands(target, floor); }
             if (dt > 1e-5f)
             {
                 mopLastHead = mopHead;
@@ -358,6 +371,7 @@ internal sealed partial class FlowCore
             }
             mopShownMl += (mopMl - mopShownMl) * Math.Clamp(dt * 6f, 0f, 1f);
             DrawMop(cam, hand, dt);
+            MopClampAt = mopHead + up * MopLift;
         }
         catch (Exception e)
         {
@@ -453,6 +467,9 @@ internal sealed partial class FlowCore
         // scrub dried blood: harder when moving, worse with a dirty mop
         float scrub = Math.Clamp(dt * (0.8f + 4.5f * Math.Min(speed, 1.5f)), 0f, 0.5f) * (1f - 0.8f * soaked);
         if (amp < 0f || moved > 0.002f) MopSplat(a, b, amp, scrub);
+        // footprints and paw prints are drawn apart from the fluid: wiped here
+        float printMl = MopWipePrints(a, b, dt, speed, MopSigma * 1.6f + 0.1f);
+        if (printMl > 0f) { mopMl = Math.Min(MopCapacity, mopMl + printMl); mopStain = Math.Min(1f, mopStain + printMl / 2000f); }
         if (gain > 0f)
         {
             mopMl += gain;
@@ -722,14 +739,70 @@ internal sealed partial class FlowCore
         mopShown = false;
     }
 
+    // ---- the player's first-person arms hold the handle (GameHooks.FpHandWantPostfix, asked inside
+    // LabPlayer.FpArmsPose once per hand). The game gives each hand's target on the (hidden) weapon;
+    // the weapon's grip is carried over onto the handle as it is: the line from the hand nearer the
+    // eye to the other one is laid along the handle, the nearer hand where the mop is held, and both
+    // hands keep their place and turn about that line. With one hand on the weapon, the view's
+    // forward is its line.
+    private static readonly Vector3[] gunHandC = new Vector3[2];
+    private static readonly bool[] gunHandOn = new bool[2];
+
+    internal static void MopHand(LabPlayer p, int h, ref Vector3 c, ref Quaternion r, bool wants)
+    {
+        if (h < 0 || h > 1) return;
+        gunHandOn[h] = wants;
+        if (!wants) return;
+        gunHandC[h] = c;
+        var view = p.View;
+        if (view == null) return;
+        var ct = view.transform;
+        Vector3 cam = ct.position, cu = ct.up, cf = ct.forward;
+        var hand = cam + ct.right * 0.22f - cu * 0.30f + cf * 0.30f;      // as in UpdateMop
+        var down = MopClampAt - hand;
+        float dl = down.magnitude;
+        if (dl < 0.2f) return;
+        down /= dl;
+
+        // the weapon's line, from the hand nearer the eye
+        Vector3 rear = c, axis = cf;
+        if (gunHandOn[0] && gunHandOn[1])
+        {
+            Vector3 a = gunHandC[0], b = gunHandC[1];
+            var d = b - a;
+            if (d.sqrMagnitude > 0.0016f)
+            {
+                bool aRear = (a - cam).sqrMagnitude <= (b - cam).sqrMagnitude;
+                rear = aRear ? a : b;
+                axis = (aRear ? d : -d).normalized;
+            }
+        }
+        var gun = Quaternion.LookRotation(axis, Vector3.Cross(axis, cu).sqrMagnitude > 0.01f ? cu : -cf);
+        var mop = Quaternion.LookRotation(down, Vector3.Cross(down, cu).sqrMagnitude > 0.01f ? cu : -cf);
+        var q = mop * Quaternion.Inverse(gun);
+        var was = c;
+        c = hand + q * (c - rear);
+        r = q * r;
+        mopHandsSet++;
+        if (Settings.DebugLog.Value && mopHandsLogged < 4)
+        {
+            mopHandsLogged++;
+            Plugin.L.LogInfo($"Sanguine: mop in hand {h}: weapon grip at {(was - cam).magnitude:0.00} m from the eye, " +
+                             $"{(gunHandOn[1 - h] ? $"other hand {(gunHandC[1 - h] - was).magnitude:0.00} m away" : "one-handed")}, " +
+                             $"put {(c - cam).magnitude:0.00} m from the eye, {Vector3.Dot(c - hand, down):0.00} m down the handle");
+        }
+    }
+
     private string MopStatus()
     {
         string s = mopMat == null ? "mop: no shader" : mopBroken ? "mop: off (error)" :
             $"mop {(mopOut ? (mopOnFloor ? "on the floor" : "held up") : "away")}, holds {mopMl:0} of {MopCapacity:0} ml, " +
             $"soaked up {mopSoakedSinceLog:0.#} ml, smeared {mopSmearedSinceLog:0.#} ml, dripped/flung {mopDrippedSinceLog:0.#} ml, " +
-            $"wrung out {mopWrungSinceLog:0.#} ml, scrub splats {mopScrubsSinceLog}, weapon {(GameHooks.MopWeaponHook ? "held off while out" : "NOT held off (hook missing)")}, weapon parts hidden {mopHidWeapon.Count}, renderers moved out of view: player {mopMovedPlayer} / weapon {mopMovedWeapon} / Silly Cat {mopMovedCat}";
+            $"wrung out {mopWrungSinceLog:0.#} ml, scrub splats {mopScrubsSinceLog}, prints wiped away {printsWipedSinceLog}, weapon input held off by {GameHooks.MopWeaponHooks} of {GameHooks.MopWeaponHookCount} hooks (trigger pulls blocked {GameHooks.MopTriggersBlocked}, shots {GameHooks.MopShotsBlocked}), arms {(GameHooks.MopArmHooks == 2 ? $"hold it (hand targets moved {mopHandsSet})" : "NOT on it (hook missing)")}, weapon parts hidden {mopHidWeapon.Count}, renderers moved out of view: player {mopMovedPlayer} / weapon {mopMovedWeapon} / Silly Cat {mopMovedCat}";
         mopSoakedSinceLog = mopSmearedSinceLog = mopWrungSinceLog = mopDrippedSinceLog = 0f;
-        mopScrubsSinceLog = 0;
+        mopScrubsSinceLog = printsWipedSinceLog = 0;
+        GameHooks.MopTriggersBlocked = GameHooks.MopShotsBlocked = 0;
+        mopHandsSet = 0;
         return s;
     }
 }

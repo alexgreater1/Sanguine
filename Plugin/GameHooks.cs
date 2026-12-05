@@ -86,7 +86,25 @@ internal static class GameHooks
         if (fed < 7) Plugin.L.LogWarning($"Sanguine: only {fed} of 7 hooks for the game's mist, splats, prints and body smears are in (those not hooked stay hidden when all blood is fluid)");
         // the mop (0.6.1): while it is out, the player's weapon takes no input (no firing, no
         // switching): the left mouse button scrubs instead
-        MopWeaponHook = Hook(h, typeof(LabPlayer), nameof(LabPlayer.WeaponInput), nameof(WeaponInputPrefix), null) > 0;
+        // (0.6.2: WeaponInput is only the melee path; guns fire through PlayInput -> GunInput /
+        // HandleTrigger -> Fire, so every weapon's input is held off, for the local player only)
+        MopWeaponHooks = 0;
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.WeaponInput), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.FistInput), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.GunInput), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.WheelInput), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.BowInput993), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.StunInput1026), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.LaserInput1015), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.RopeInput), nameof(MopSkips), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.HandleTrigger), nameof(MopSkipsTrigger), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.Fire), nameof(MopSkipsFire), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.ChainsawInput1010), nameof(MopSkipsBool), null);
+        MopWeaponHooks += Hook(h, typeof(LabPlayer), nameof(LabPlayer.PortalFire1006), nameof(MopSkipsBool), null);
+        // the first-person arms hold the mop: their hand targets are moved onto its handle, only
+        // while LabPlayer.FpArmsPose asks (FpHandWant is also asked where the weapon itself goes)
+        MopArmHooks = Hook(h, typeof(LabPlayer), nameof(LabPlayer.FpArmsPose), nameof(FpArmsPosePrefix), nameof(FpArmsPosePostfix))
+                    + Hook(h, typeof(LabPlayer), nameof(LabPlayer.FpHandWant), null, nameof(FpHandWantPostfix));
         // body parts hitting things: hard hits burst blood (FlowCore.Slams.cs)
         SlamHook = Hook(h, typeof(BloodContact), nameof(BloodContact.Record), null, nameof(ContactRecordPostfix)) > 0;
     }
@@ -112,8 +130,53 @@ internal static class GameHooks
         }
     }
 
-    internal static bool MopWeaponHook;
-    private static bool WeaponInputPrefix() => !FlowCore.MopHoldsHands;
+    internal const int MopWeaponHookCount = 12;
+    internal static int MopWeaponHooks, MopArmHooks, MopTriggersBlocked, MopShotsBlocked;
+    private static bool inFpPose, fpHandBroken;
+
+    private static bool MopBlocks(LabPlayer p)
+        => FlowCore.MopHoldsHands && p != null && p.Pointer == FlowCore.MopPlayerPtr;
+
+    private static bool MopSkips(LabPlayer __instance) => !MopBlocks(__instance);
+
+    private static bool MopSkipsBool(LabPlayer __instance, ref bool __result)
+    {
+        if (!MopBlocks(__instance)) return true;
+        __result = false;
+        return false;
+    }
+
+    // Names must match LabPlayer.HandleTrigger's parameters.
+    private static bool MopSkipsTrigger(LabPlayer __instance, bool pressed, ref bool __result)
+    {
+        if (!MopBlocks(__instance)) return true;
+        if (pressed) MopTriggersBlocked++;
+        __result = false;
+        return false;
+    }
+
+    private static bool MopSkipsFire(LabPlayer __instance, ref bool __result)
+    {
+        if (!MopBlocks(__instance)) return true;
+        MopShotsBlocked++;
+        __result = false;
+        return false;
+    }
+
+    private static void FpArmsPosePrefix() => inFpPose = true;
+    private static void FpArmsPosePostfix() => inFpPose = false;
+
+    // Names must match LabPlayer.FpHandWant's parameters.
+    private static void FpHandWantPostfix(LabPlayer __instance, int h, ref Vector3 c, ref Quaternion r, ref bool __result)
+    {
+        if (!inFpPose || fpHandBroken || !MopBlocks(__instance)) return;
+        try { FlowCore.MopHand(__instance, h, ref c, ref r, __result); }
+        catch (Exception e)
+        {
+            fpHandBroken = true;
+            Plugin.L.LogWarning($"Sanguine: the arms can't hold the mop in this game build: {e.Message}");
+        }
+    }
 
     // ---- floor blood the fluid got this frame: the game may draw a splat or a print at the same
     // spot for the same blood, which is then not fed twice ----
@@ -187,6 +250,7 @@ internal static class GameHooks
     internal static void NewFrame()
     {
         depth = 0; mistDepth = 0; smearDepth = 0; fxFloorDepth = 0; wipeDepth = 0;
+        inFpPose = false;
         fedFloor.Clear();
     }
 
