@@ -651,13 +651,20 @@ Shader "Hidden/CarlFlow/Sim"
                 float4 fo = Load(_CFFlux, p);
                 float outF = fo.x + fo.y + fo.z + fo.w;
                 float2 inFroth = 0;
+                float inW = 0;
                 [unroll] for (int d = 0; d < 4; d++)
                 {
                     int2 q;
                     if (!Nb(p, d, q) || Load(_CFBed, q).r - b > LEDGE) continue;   // as HEIGHT
-                    inFroth += Comp(Load(_CFFlux, q), Opp(d)) * Load(_CFFroth, q).rg;
+                    float fl = Comp(Load(_CFFlux, q), Opp(d));
+                    inFroth += fl * Load(_CFFroth, q).rg;
+                    inW += fl;
                 }
                 float2 m = fO * hO + dt * (inFroth - outF * fO);
+                // oxygen is a mix ratio: divided by the liquid that was mixed (old + in - out + added),
+                // not by the depth after drying/draining, which pushed thin films to the end of the
+                // range (with old blood at -2 that made thinning pools brown)
+                float w = hO + dt * (inW - outF);
 
                 int2 sr = SplatRange(p);
                 float myTile = TileIndexOf(p);
@@ -665,9 +672,11 @@ Shader "Hidden/CarlFlow/Sim"
                 {
                     float froth, ox, scrub;
                     float add = SplatAmount(k, p, myTile, froth, ox, scrub);
-                    m += add * float2(froth, ox);
+                    m.x += add * froth;
+                    if (add > 0) { m.y += add * ox; w += add; }        // taking liquid out keeps the mix
                 }
-                return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(m.y / hN, -2.0, 1.0), 0, 0);
+                float oxN = w > 1e-7 ? m.y / w : fO.y;
+                return float4(saturate(m.x / hN) * _CFFrothP.x, clamp(oxN, -2.0, 1.0), 0, 0);
             }
             ENDCG
         }
