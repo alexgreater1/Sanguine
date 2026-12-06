@@ -7,7 +7,11 @@ Shader "Hidden/CarlFlow/Drops"
 {
     SubShader
     {
-        Tags { "RenderType"="Opaque" "Queue"="Geometry+22" "DisableBatching"="True" }
+        // (0.6.3) drawn BEFORE the pools (Geometry+20) so they are in the pools' GrabPass, and a
+        // RenderType of its own so the camera's depth (normals) texture leaves these quads out: the
+        // pools' screen reflections found them in the depth but not in the grab, and mirrored the
+        // floor behind them (white / orange stream-shaped patches where streams met a pool)
+        Tags { "RenderType"="CarlFlowDrop" "Queue"="Geometry+18" "DisableBatching"="True" }
         Cull Off                                                   // the quads face the camera either way
 
         CGPROGRAM

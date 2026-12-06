@@ -390,7 +390,14 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    Next suspects in the owner's log: "wound pools" 0.4-1.5 ms (test feature), "floor scans" spikes. Owner: solved the lag, steady 144 fps (the game's cap).
 28. Orange squares/specks where streams hit a pool: ripple slopes (_CFWaveTex) were unclamped, a drop's one-cell hit made a
    near-vertical kink whose screen-space reflection mirrored the far orange floor marking. Surface shader: ripple slope held to
-   0.45 (length of the wave gradient), and floor SSR rays must go up (R.y >= 0.03, was -0.2). Owner: fixed.
+   0.45 (length of the wave gradient), and floor SSR rays must go up (R.y >= 0.03, was -0.2). Owner: fixed, but fast splatter (decapitation) still made
+   WHITE squares: a fast splat's one-cell depth spike, its sides up to slope 2 (63 degrees) from SurfaceY, so grazing Fresnel
+   reflection / glints flared. Now the whole surface slope (before froth / skin wrinkles) is held to 0.6 (~31 degrees).
+   Owner's screenshot showed the real cause: the white patches were the streams' MIRROR IMAGE in the pool. The SSR found the
+   drops in the camera's depth texture but the pools' GrabPass was taken before the drops drew (they were Geometry+22, pools
+   +20), so it showed the floor behind the stream (white; orange where the floor stripe was). Now drops and mop draw just
+   before the pools (renderQueue = pools' queue - 1 in DrawAfterGameBlood; shader Geometry+18) and have RenderType
+   "CarlFlowDrop" so replacement depth(-normals) passes skip them. Owner: fixed (pushed).
 29. Harder hits splash pools more (owner: by weapon and by fall height, and more than fine droplets). Splash() -> SplashK(at, k,
    drift, radius, wet, tile): k = -vel.y / 3.5 up to 4 (was 2) for things falling in; bullets k = 1.7 x sqrt(MuzzleEnergy /
    Pellets / 500 J) (player's `CurrentWeapon`, RangedWeaponDefinition; 0.8..4; DebugLog "gun X: muzzle energy ..."), explosions

@@ -619,6 +619,10 @@ internal sealed partial class FlowCore
         surfMat.renderQueue = queue;
         if (blobMat != null) blobMat.renderQueue = Math.Max(queue, 2990);   // see-through edges: after everything solid
         if (printMat != null) printMat.renderQueue = queue + 1;      // footprints over the floor's blood
+        // (0.6.3) flying drops and the mop just before the pools, so the pools' GrabPass holds them
+        // (their reflections had mirrored the floor behind a stream instead: white / orange patches)
+        if (dropMat != null) dropMat.renderQueue = queue - 1;
+        if (mopMat != null) mopMat.renderQueue = queue - 1;
         Plugin.L.LogInfo($"Sanguine: pools draw at render queue {queue} ({found} game blood materials, highest queue {gameMax})");
     }
 

@@ -9,7 +9,8 @@ Shader "Hidden/CarlFlow/Mop"
 {
     SubShader
     {
-        Tags { "RenderType"="Opaque" "Queue"="Geometry+23" "DisableBatching"="True" }
+        // (0.6.3) before the pools and out of the depth texture, as the drops (see CarlFlowDrops)
+        Tags { "RenderType"="CarlFlowDrop" "Queue"="Geometry+18" "DisableBatching"="True" }
         Cull Off                                                   // ribbons face the camera either way
 
         CGPROGRAM

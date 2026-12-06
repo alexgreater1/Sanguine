@@ -632,6 +632,15 @@ Shader "Hidden/CarlFlow/Surface"
             dx += rx * ripple;
             dz += rz * ripple;
 
+            // (0.6.3) a fast splat leaves a one-cell spike in the depth: its sides (up to 63 degrees)
+            // caught the room's reflection / light at a grazing angle and flared as white or orange
+            // squares. A liquid's top settles flat, so the slope is held to ~31 degrees (rims stay round)
+            float2 sl = float2(dx, dz);
+            float sll = length(sl);
+            sl *= min(1.0, 0.6 / max(sll, 1e-5));
+            dx = sl.x;
+            dz = sl.y;
+
             // Froth (oxygenated foam from lung and airway wounds): islands of foam heaped into
             // mounds (the mesh itself is raised there, see FrothHeight), made of ~2.5 mm and
             // ~8 mm bubbles. Bubbles are drawn with parallax, so their tops stand up from the
