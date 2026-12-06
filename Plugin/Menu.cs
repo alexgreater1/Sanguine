@@ -83,6 +83,8 @@ internal static class SanguineMenu
             Choice(hud, body, "Footprints", Settings.Footprints, PrintChoices, "Auto: cat paws with CARL Silly Cat, shoes otherwise");
             Number(hud, body, "Smears", Settings.SmearCarry, 0f, 3f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}x",
                    "How much blood bodies drag along and smear on floors and walls");
+            Number(hud, body, "Smear stains", Settings.SmearStains, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}x",
+                   "Dragged bodies leave dark, streaky dried drag marks on the floor (the game's own smear stains)");
             Number(hud, body, "Coughing / vomiting blood", Settings.MouthBlood, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x",
                    "Lung and airway wounds cough blood up, stomach and upper gut wounds vomit it");
             Switch(hud, body, "Vomiting blood", Settings.VomitBlood, "Off: stomach and gut wounds don't vomit (coughing stays)");

@@ -34,7 +34,7 @@ internal sealed partial class FlowCore
 
     // ---- filled by the hooks (GameHooks), used up in the next update ----
     private struct MistShot { public Vector3 Origin, Axis; public float Spread, Reach; public int Rays; }
-    private struct GameSmear { public Vector3 A, B, N; public float Width, Ml; public bool FindFloor, Wall; }
+    private struct GameSmear { public Vector3 A, B, N; public float Width, Ml, Mm; public bool FindFloor, Wall; }
     private struct OtherPrint { public Vector3 P, N, F; public float Length, Width, Side, Amount; }
     private struct GameSplat { public Vector3 P, U; public float D, Mm, Cover; }
     private struct GamePrint { public Vector3 P; public float Radius, Ml; }
@@ -60,6 +60,9 @@ internal sealed partial class FlowCore
     private int marksHiddenCount, marksKeptCount;
 
     private static int mistsSinceLog, mistSpecksSinceLog, gameSmearsSinceLog, otherPrintsSinceLog, splatsLaidSinceLog, printsLaidSinceLog;
+    private static int dragMarksSinceLog, dragMarksWaitedSinceLog, dragMarksLostSinceLog;
+    private struct PendingMark { public Vector3 A, B; public float Peak, Sigma, Until; }
+    private static readonly List<PendingMark> pendingMarks = new();
     private static float gameSmearMlSinceLog;
 
     // =====================================================================
@@ -153,16 +156,18 @@ internal sealed partial class FlowCore
         float film = SmearFilm(mm, false);
         float ml = len * width * film * 1e6f + Math.Clamp(float.IsNaN(extraMl) ? 0f : extraMl, 0f, 20f);
         ml = Math.Min(ml, findFloor ? 5f : 10f);
-        if (ml < 0.002f) return;
+        bool marks = Settings.SmearStains.Value > 0f;
+        if (ml < 0.002f && !marks) return;
         // the game redraws smears often; what it adds is capped to a steady trickle per body drag
-        if (ml > smearBudget) { if (smearBudget < 0.01f) return; ml = smearBudget; }
+        // (the dried drag marks still go down once it runs out: they cost nothing and cap themselves)
+        if (ml > smearBudget) { if (smearBudget < 0.01f) { if (!marks) return; ml = 0f; } else ml = smearBudget; }
         smearBudget -= ml;
         if (Settings.DebugLog.Value && loggedSmears < 3)
         {
             loggedSmears++;
             Plugin.L.LogInfo($"Sanguine: game smear {len * 100f:0.#} cm long, {width * 100f:0.#} cm wide, {mm:0.###} mm film, +{extraMl:0.###} ml -> {ml:0.###} ml of fluid");
         }
-        gameSmears.Add(new GameSmear { A = a, B = b, Width = width, Ml = ml, FindFloor = findFloor });
+        gameSmears.Add(new GameSmear { A = a, B = b, Width = width, Ml = ml, Mm = mm, FindFloor = findFloor });
     }
 
     // BloodShapes.Splat: a drop the game paints where it lands (diameter D, film mm thick), with
@@ -203,6 +208,7 @@ internal sealed partial class FlowCore
     {
         mists.Clear();
         gameSmears.Clear();
+        pendingMarks.Clear();
         otherPrints.Clear();
         gameSplats.Clear();
         gamePrints.Clear();
@@ -232,6 +238,7 @@ internal sealed partial class FlowCore
             foreach (var m in mists) SprayMist(m);
             mists.Clear();
         }
+        if (pendingMarks.Count > 0) RetryDragMarks();
         if (gameSmears.Count > 0)
         {
             foreach (var g in gameSmears) { if (g.Wall) LayWallSmear(g); else LayGameSmear(g); }
@@ -370,7 +377,7 @@ internal sealed partial class FlowCore
         if (g.FindFloor && !FloorAt(Mid(g.A, g.B), out _))
         {
             // no floor under a flat piece: a body pressed up against a ceiling smears it there
-            if (Settings.WallBlood.Value && Settings.CeilingBlood.Value
+            if (Settings.WallBlood.Value && Settings.CeilingBlood.Value && g.Ml > 0f
                 && WallBehind(Mid(g.A, g.B), new Vector3(0f, -1f, 0f), out RaycastHit up) && up.normal.y <= -0.4f)
             {
                 g.N = new Vector3(0f, -1f, 0f);
@@ -386,14 +393,110 @@ internal sealed partial class FlowCore
         Span<float> w = stackalloc float[4];
         float sum = 0f;
         for (int i = 0; i < k; i++) { w[i] = 0.4f + (float)rng.NextDouble(); sum += w[i]; }
-        for (int i = 0; i < k; i++)
-        {
-            float off = ((i + 0.5f) / k - 0.5f) * g.Width * 0.85f;
-            var o = new Vector3(across.x * off, 0f, across.z * off);
-            SmearLine(g.A + o, g.B + o, g.Ml * w[i] / sum, sigma);
-        }
+        if (g.Ml > 0f)
+            for (int i = 0; i < k; i++)
+            {
+                float off = ((i + 0.5f) / k - 0.5f) * g.Width * 0.85f;
+                var o = new Vector3(across.x * off, 0f, across.z * off);
+                SmearLine(g.A + o, g.B + o, g.Ml * w[i] / sum, sigma);
+            }
+        LayDragMarks(g, len, across);
         gameSmearsSinceLog++;
         gameSmearMlSinceLog += g.Ml;
+    }
+
+    // (0.6.3) The game's own smear stain, hidden with the rest of its marks: dark, streaky drag
+    // lines laid straight into the fluid's dried stain (sim: splat kind 2000, no liquid). The lines
+    // sit at fixed places across the drag (a lattice in world space, each line's weight and width
+    // from its lattice number), so one piece after another continues the same lines instead of
+    // scattering new ones; pieces are trimmed by a line's width at each end so their joins don't
+    // double up into dots.
+    private void LayDragMarks(GameSmear g, float len, Vector3 across)
+    {
+        float amount = Math.Clamp(Settings.SmearStains.Value, 0f, 2f);
+        if (amount <= 0f || len < 0.004f) return;
+        if (across.x < -1e-3f || (MathF.Abs(across.x) <= 1e-3f && across.z < 0f)) across = -across;   // one way round
+        var dir = new Vector3((g.B.x - g.A.x) / len, 0f, (g.B.z - g.A.z) / len);
+        float spacing = Math.Max(cell * 1.7f, 0.011f);
+        float half = g.Width * (0.4f + 0.1f * Math.Min(amount, 1.5f));
+        var mid = Mid(g.A, g.B);
+        float c = mid.x * across.x + mid.z * across.z;                 // where the piece lies across its drag
+        int i0 = (int)MathF.Floor((c - half) / spacing), i1 = (int)MathF.Ceiling((c + half) / spacing);
+        if (i1 - i0 > 40) return;
+        float film = Math.Clamp(float.IsNaN(g.Mm) ? 0.004f : g.Mm / 0.004f, 0.5f, 1.6f);
+        int laid = 0;
+        for (int i = i0; i <= i1; i++)
+        {
+            float off = i * spacing - c;
+            float edgeK = 1f - 0.65f * Sq(Math.Clamp(off / half, -1f, 1f));
+            if (MathF.Abs(off) > half) continue;
+            float h1 = Hash01(i * 7919 + 17), h2 = Hash01(i * 104729 + 3);
+            float weight = Math.Clamp(h1 * 1.35f - 0.25f, 0f, 1f);      // some lines heavy, some faint, a few gaps
+            if (weight <= 0.02f) continue;
+            float sigma = cell * (0.5f + 0.75f * h2) * (0.8f + 0.2f * amount);
+            float peak = 0.00007f * amount * film * weight * edgeK;     // m of dried stain (fully dark at 0.4 mm)
+            float trim = Math.Min(sigma * 1.2f, len * 0.3f);
+            var o = new Vector3(across.x * off, 0f, across.z * off);
+            var a = g.A + o + dir * trim;
+            var b = g.B + o - dir * trim;
+            if (StainLine(a, b, peak, sigma)) laid++;
+            else if (pendingMarks.Count < 512)
+            {
+                // a floor not scanned yet (the wet smear above has just asked for it): try again shortly
+                var p = Mid(a, b);
+                if (FindTile(p) == null) CreateTile(Cell(p.x), Cell(p.z), p.y);
+                pendingMarks.Add(new PendingMark { A = a, B = b, Peak = peak, Sigma = sigma, Until = Time.time + 1.5f });
+                dragMarksWaitedSinceLog++;
+            }
+        }
+        if (laid > 0) dragMarksSinceLog++;
+    }
+
+    private void RetryDragMarks()
+    {
+        float now = Time.time;
+        for (int i = pendingMarks.Count - 1; i >= 0; i--)
+        {
+            var m = pendingMarks[i];
+            if (StainLine(m.A, m.B, m.Peak, m.Sigma)) { pendingMarks.RemoveAt(i); dragMarksSinceLog++; }
+            else if (now > m.Until) { pendingMarks.RemoveAt(i); dragMarksLostSinceLog++; }
+        }
+    }
+
+    private static float Sq(float x) => x * x;
+
+    private static float Hash01(int n)
+    {
+        unchecked
+        {
+            uint x = (uint)n * 747796405u + 2891336453u;
+            x = ((x >> (int)((x >> 28) + 4u)) ^ x) * 277803737u;
+            x = (x >> 22) ^ x;
+            return (x & 0xFFFFFF) / 16777216f;
+        }
+    }
+
+    // A line of dried stain from a to b on the floor tiles it crosses (only tiles already live).
+    private bool StainLine(Vector3 a, Vector3 b, float peak, float sigma)
+    {
+        if (peak <= 0f) return false;
+        sigma = Math.Clamp(sigma, cell * 0.45f, 0.03f);
+        float reach = 3f * sigma;
+        int x0 = Cell(Math.Min(a.x, b.x) - reach), x1 = Cell(Math.Max(a.x, b.x) + reach);
+        int z0 = Cell(Math.Min(a.z, b.z) - reach), z1 = Cell(Math.Max(a.z, b.z) + reach);
+        bool any = false;
+        for (int ix = x0; ix <= x1; ix++)
+            for (int iz = z0; iz <= z1; iz++)
+            {
+                var t = FindNear(ix, iz, a.y, 0.6f);
+                if (t == null || !t.Ready || splatA.Count >= MaxSplats) continue;
+                int tx = t.Index % T, tz = t.Index / T;
+                splatA.Add(new Vector4(tx * R + t.LocalU(a) / cell, tz * R + t.LocalV(a) / cell, sigma / cell, peak));
+                splatB.Add(new Vector4(t.Index, 2000.5f, tx * R + t.LocalU(b) / cell, tz * R + t.LocalV(b) / cell));
+                t.LastFed = Time.time;
+                any = true;
+            }
+        return any;
     }
 
     // A smear the game draws on a wall (a bloody body sliding along or slumping down it): streaks
@@ -580,13 +683,14 @@ internal sealed partial class FlowCore
     private string AllBloodStatus() =>
         $"all blood is fluid {(AllBloodActive ? "on" : "off")}{(marksBroken ? " (can't hide game stains)" : "")}: " +
         $"game stain batches hidden {marksHiddenCount} (+{marksPropHiddenCount} off the level grid, kept on bodies {marksKeptCount}, slots rebuilt {marksSlotRechecks}), " +
-        $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml), on walls {wallGameSmearsSinceLog} ({wallGameSmearMlSinceLog:0.##} ml, no wall found {wallSmearMissesSinceLog}), on ceilings {ceilingSmearsSinceLog}, " +
+        $"mist sprays {mistsSinceLog} ({mistSpecksSinceLog} specks), game smears {gameSmearsSinceLog} ({gameSmearMlSinceLog:0.##} ml; dried drag marks {dragMarksSinceLog}, waited for the floor {dragMarksWaitedSinceLog}, lost {dragMarksLostSinceLog}), on walls {wallGameSmearsSinceLog} ({wallGameSmearMlSinceLog:0.##} ml, no wall found {wallSmearMissesSinceLog}), on ceilings {ceilingSmearsSinceLog}, " +
         $"others' footprints {otherPrintsSinceLog}, painted-only floor drops fed {GameHooks.FxFloorFed}, " +
         $"game splats {GameHooks.SplatsSeen} (laid {splatsLaidSinceLog}), body prints {GameHooks.PrintsSeen} (laid {printsLaidSinceLog})";
 
     private static void ResetAllBloodCounters()
     {
         mistsSinceLog = mistSpecksSinceLog = gameSmearsSinceLog = otherPrintsSinceLog = splatsLaidSinceLog = printsLaidSinceLog = 0;
+        dragMarksSinceLog = dragMarksWaitedSinceLog = dragMarksLostSinceLog = 0;
         GameHooks.FxFloorFed = GameHooks.SplatsSeen = GameHooks.PrintsSeen = 0;
         gameSmearMlSinceLog = wallGameSmearMlSinceLog = 0f;
         wallGameSmearsSinceLog = wallSmearMissesSinceLog = ceilingSmearsSinceLog = 0;

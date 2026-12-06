@@ -170,16 +170,20 @@ Shader "Hidden/CarlFlow/Sim"
         //           fraction = froth 0..1 (x 0.999).
         //           (0.6.1) whole part >= 2500: the player's mop (amplitude < 0 takes liquid out),
         //           fraction = how much of the dried stain under its middle it scrubs off.
-        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox, out float scrub)
+        //           (0.6.3) whole part 2000..2499: a dried smear mark: amplitude (m) goes straight into
+        //           the stain (`dried`), no liquid (the game's own smear stains, hidden with its marks).
+        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox, out float scrub, out float dried)
         {
             float u = (k + 0.5) / MAX_SPLATS;
             float4 a = tex2Dlod(_CFSplats, float4(u, 0.25, 0, 0));
             float4 c = tex2Dlod(_CFSplats, float4(u, 0.75, 0, 0));
             float whole = floor(c.y);
             bool mop = whole > 2499.5;
-            froth = mop ? 0 : saturate((c.y - whole) / 0.999);
-            ox = mop ? 0 : clamp(whole / 500.0 - 2.0, -2.0, 1.0);
+            bool mark = !mop && whole > 1999.5;
+            froth = (mop || mark) ? 0 : saturate((c.y - whole) / 0.999);
+            ox = (mop || mark) ? 0 : clamp(whole / 500.0 - 2.0, -2.0, 1.0);
             scrub = 0;
+            dried = 0;
             if (abs(c.x - myTile) > 0.5) return 0;
             float2 pc = (p + 0.5) - a.xy;
             float2 se = c.zw - a.xy;
@@ -188,6 +192,7 @@ Shader "Hidden/CarlFlow/Sim"
             float2 dd = pc - se * t;
             float g = exp(-dot(dd, dd) / (2.0 * a.z * a.z));
             if (mop) scrub = saturate((c.y - whole) / 0.999) * g;
+            if (mark) { dried = a.w * g; return 0; }
             return a.w * g;
         }
 
@@ -416,16 +421,18 @@ Shader "Hidden/CarlFlow/Sim"
                 float h = max(0, s.x + dt * (inF - outF));
 
                 // fresh blood from the game
-                float added = 0, scrubbed = 0;
+                float added = 0, scrubbed = 0, marked = 0;
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth, ox, scrub;
-                    added += SplatAmount(k, p, myTile, froth, ox, scrub);
+                    float froth, ox, scrub, dried;
+                    added += SplatAmount(k, p, myTile, froth, ox, scrub, dried);
                     scrubbed = max(scrubbed, scrub);
+                    marked += dried;
                 }
                 h = max(0, h + added);                         // (splashes and the mop take blood out: never below empty)
 
                 float stain = s.y * (1.0 - saturate(scrubbed)), age = s.z, oxy = s.w;   // the mop scrubs dried blood off
+                stain = min(stain + marked, max(stain, 0.0006));  // smear marks build up, to ~0.6 mm (fully dark at 0.4)
                 if (added > 0)
                 {
                     float fresh = saturate(added / max(h, 1e-7));
@@ -670,8 +677,8 @@ Shader "Hidden/CarlFlow/Sim"
                 float myTile = TileIndexOf(p);
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
-                    float froth, ox, scrub;
-                    float add = SplatAmount(k, p, myTile, froth, ox, scrub);
+                    float froth, ox, scrub, dried;
+                    float add = SplatAmount(k, p, myTile, froth, ox, scrub, dried);
                     m.x += add * froth;
                     if (add > 0) { m.y += add * ox; w += add; }        // taking liquid out keeps the mix
                 }

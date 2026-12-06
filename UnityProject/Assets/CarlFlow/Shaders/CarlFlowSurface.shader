@@ -337,6 +337,53 @@ Shader "Hidden/CarlFlow/Surface"
         // Where exactly a pool's outline falls varies across the floor (~2 cm scallops and ~6 mm
         // jags), like blood's edge catching on a real surface, so pools get splashy, scalloped
         // outlines instead of smooth blobs. Thin edges move most; deep pools are unaffected.
+        // (0.6.3) Walls: the outline is cut at a share of the depth there rather than at a fixed
+        // hair-thin film. Before, the 3x3-blurred depth cut at 0.01 mm showed every run ~3 cm wide
+        // whatever it held: fat, lumpy noodles. The data stays the blurred depth (a first try used
+        // the raw cells: one-cell-wide runs then showed the 8 mm grid, square jogs, pixelated from
+        // afar), rebuilt with a smooth Catmull-Rom curve and cut against a B-spline blur of the same
+        // cells (smooth, so the cut never steps from cell to cell). A thin run is ~1-1.5 cm, a
+        // gathered head swells wider. Where a cell is only a few pixels on screen it eases back to
+        // the old soft outline (`cellPx`). Returns (liquid, residue) margins: > 0 = shows.
+        #define WALL_REL 1.1         // liquid shows where it is above this share of the smoother blur there
+        #define WALL_REL_CAP 0.0001  // ... at most this (m): deep heads and films show wider
+        #define WALL_STAIN_REL 0.9
+        #define WALL_STAIN_CAP 0.00002
+        float4 BSW(float t)
+        {
+            float t2 = t * t, t3 = t2 * t, u = 1.0 - t;
+            return float4(u * u * u, 3.0 * t3 - 6.0 * t2 + 4.0, -3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0, t3) / 6.0;
+        }
+        float4 CRW(float t)
+        {
+            float t2 = t * t, t3 = t2 * t;
+            return float4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0,
+                          -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+        }
+        float2 WallShape(float2 tuv, float2 wp, float edge, float cellPx)
+        {
+            float R = _CFAtlas.z;
+            float2 cc = clamp(tuv * R - 0.5, 0.0, R - 1.0);
+            float2 i0 = floor(cc), f = cc - i0;
+            float4 wx = CRW(f.x), wz = CRW(f.y), bx = BSW(f.x), bz = BSW(f.y);
+            float2 sum = 0, pk = 0;
+            [unroll] for (int j = 0; j < 4; j++)
+            {
+                [unroll] for (int i = 0; i < 4; i++)
+                {
+                    float2 v = Fetch(_CFShowTex, clamp(i0 + float2(i - 1, j - 1), 0.0, R - 1.0)).xy;
+                    sum += wx[i] * wz[j] * v;
+                    pk += bx[i] * bz[j] * v;
+                }
+            }
+            sum = max(sum, 0.0);
+            float near = saturate((cellPx - 2.0) / 4.0);                 // 0 when a cell is <= 2 px on screen
+            float wob = lerp(0.85, 1.15, VNoise(wp * 140.0 + 2.7)) * near;   // a little unevenness in the outline
+            float liq = sum.x - max(edge, min(WALL_REL * pk.x, WALL_REL_CAP) * wob);
+            float res = sum.y - max(STAIN_EDGE * 0.3, min(WALL_STAIN_REL * pk.y, WALL_STAIN_CAP) * wob);
+            return float2(liq, res);
+        }
+
         float EdgeAt(float2 wp)
         {
             float en = Fbm(wp * 55.0 + 5.3) * 0.65 + Fbm(wp * 170.0 + 9.1) * 0.35;
@@ -572,6 +619,16 @@ Shader "Hidden/CarlFlow/Surface"
             // walls: a trail or a dried speck is only a cell or two wide, so its stain shows from
             // much less residue (it vanished before)
             float bloodShows = max(c - edge, stain - STAIN_EDGE * (edge0 / EDGE) * (wallT ? 0.3 : 1.0));
+            float wallLiq = 1.0;                         // walls: 0 outside the liquid's own outline (residue only)
+            float wallM = -1.0;
+            float cellPx = _CFCell / max(length(fwidth(wp)), 1e-6);   // how many pixels a cell covers here
+            if (wallT)
+            {
+                float2 ws = WallShape(tuv, wp, edge, cellPx);
+                wallM = ws.x;
+                bloodShows = max(ws.x, ws.y);
+                wallLiq = saturate(ws.x / 1e-5 + 1.0);
+            }
             float serumAmt = SerumAt(tuv, wp, c, edge);
             // luminol: glows where it was sprayed AND blood has ever been (mopped clean or not)
             float lumG = 0;
@@ -584,7 +641,7 @@ Shader "Hidden/CarlFlow/Surface"
             bool bloodHere = bloodShows > 0;
             float bed = bed2.x;
 
-            float wet = saturate(c / WET_DEPTH);
+            float wet = saturate(c / WET_DEPTH) * wallLiq;
             float fresh01 = 1.0 - saturate(s.z / max(_CFFluid.w, 1.0));   // 1 = just spilled, 0 = clotted
             float var = _CFTint.z;
 
@@ -635,6 +692,22 @@ Shader "Hidden/CarlFlow/Surface"
             // (0.6.3) a fast splat leaves a one-cell spike in the depth: its sides (up to 63 degrees)
             // caught the room's reflection / light at a grazing angle and flared as white or orange
             // squares. A liquid's top settles flat, so the slope is held to ~31 degrees (rims stay round)
+            // walls (0.6.3): the outline above is narrower than the blurred depth the height comes
+            // from, so its edge would be flat: round it off like a liquid bead's (rising inward
+            // over the first ~0.06 mm of margin), slope from the margin's gradient on the wall
+            {
+                float2 jx = ddx(wp), jy = ddy(wp);           // (derivatives outside any branch)
+                float mx = ddx(wallM), my = ddy(wallM);
+                float det = jx.x * jy.y - jx.y * jy.x;
+                if (wallT && wallM > -1e-5 && abs(det) > 1e-14)
+                {
+                    float2 g = float2(jy.y * mx - jx.y * my, jx.x * my - jy.x * mx) / det;
+                    float k = (WALL_THICK * _CFDepth.x / 6e-5) * exp(-max(wallM, 0.0) / 6e-5);
+                    dx += g.x * k;
+                    dz += g.y * k;
+                }
+            }
+
             float2 sl = float2(dx, dz);
             float sll = length(sl);
             sl *= min(1.0, 0.6 / max(sll, 1e-5));
@@ -720,17 +793,29 @@ Shader "Hidden/CarlFlow/Surface"
                     {
                         float a = k * 1.0472 + ring * 0.5236;
                         float2 q = clamp(floor(cc + float2(cos(a), sin(a)) * rad), 0.0, Rr - 1.0);
-                        float w = saturate(Fetch(_CFShowTex, q).r / 4e-4);
+                        // (walls' films are thin: at 0.4 mm the per-cell samples showed as shaded blocks)
+                        float w = saturate(Fetch(_CFShowTex, q).r / (wallT ? 6e-5 : 4e-4));
                         inside += w;
                         if (ring == 0) inside0 += w;
                     }
                 }
                 // a long, even ramp from the rim inwards, and a gentler darkest
                 float interior = saturate((inside / 18.0 - 0.15) / 0.85) * wet;
+                // walls: a deep bead is as dark as a film's middle (small ones were left the base
+                // colour, so beads stood out as bright red jelly dots)
+                if (wallT) interior = max(interior, saturate(c / 0.0004) * wet);
                 fresh *= lerp(1.0, 0.74, interior * saturate(var));
                 nearRim = 1.0 - smoothstep(0.55, 1.0, inside0 / 6.0);
             }
             fresh *= lerp(1.0, 0.88, s.w);
+            // walls (0.6.3): blood hanging on a wall has body: where it bulges (bead and run heads,
+            // the rounded rims) the side facing up catches light and the underside, where it sags
+            // and is thickest, goes darker, whatever the room's lights do (local z = up the wall)
+            if (wallT)
+            {
+                float facing = clamp(-dz * 2.5, -1.0, 1.0) * wet;
+                fresh *= 1.0 + (facing > 0 ? 0.22 : 0.3) * facing;
+            }
             // skinned-over blood is duller and slightly browner; the torn skin's edge catches
             // a little more light, like a lifted flap
             fresh = lerp(fresh, Browned(fresh, float3(0.72, 0.58, 0.56)), skin);
@@ -748,7 +833,11 @@ Shader "Hidden/CarlFlow/Surface"
 
             // stains stay a dark red like the game's own blood marks, darker as they build up
             float sk = saturate(stain / _CFLook.z);
+            // (0.6.3) floors: thin stain is drawn see-through (dryA below), so it keeps the deep red
+            // of a solid mark instead of the pale pink of the light end (pale AND see-through read as water)
             float3 dried = lerp(Browned(base, float3(0.75, 1.3, 1.0)), Browned(base, float3(0.4, 0.7, 0.5)), sk);
+            // (a first try used the dark end: brown, which over a light floor at that opacity read as mauve)
+            if (!wallT) dried = lerp(dried, base * 0.8, saturate((0.00004 - (stain - STAIN_EDGE)) / 0.00004));
 
             // the rounded rim catches a little more light, like the edge of a real pool
             float rim = 1.0 - saturate(Disp(c, edge) / max(_CFDepth.x, 1e-6));
@@ -757,6 +846,7 @@ Shader "Hidden/CarlFlow/Surface"
             o.Gloss = _CFTint.y * lerp(0.25, 1.0, wet) * lerp(1.0, 0.65, speck * var) * (1.0 + 0.35 * rim * wet)
                     * lerp(1.0, 0.35, rimDry)
                     * lerp(1.0, 0.25, skin);                    // a skin is satin, not a mirror
+            if (wallT) o.Gloss *= lerp(0.5, 1.0, saturate(c / 0.00015));   // a thin film on a wall is duller than a bead
 
             // Mirror reflection of what is around the pool (bodies, walls, props), strongest at
             // low angles like any liquid; where nothing on screen is found, the room's reflection
@@ -786,7 +876,10 @@ Shader "Hidden/CarlFlow/Surface"
             // last fraction of a millimetre) lets a little of the floor through. (A stronger,
             // wider see-through made it look like red-tinted water.) Wall films stay solid.
             float film = lerp(wallT ? 0.92 : 0.8, 1.0, saturate(c / 0.00025));
-            float see = lerp(wallT ? 0.96 : 0.92, film, wet);
+            // (0.6.3) dried stain on floors shows through by how thin it is: faint drag marks and a
+            // trail's soft edge are see-through, built-up stain solid (it was ~0.92 however thin)
+            float dryA = wallT ? 1.0 : lerp(0.45, 1.0, saturate((stain - STAIN_EDGE) / 0.00004));
+            float see = lerp((wallT ? 0.96 : 0.92) * dryA, film, wet);
             if (froth > 0.001) see = lerp(see, 1.0, froth);
             o.Alpha = saturate(_CFTint.w) * see;
 

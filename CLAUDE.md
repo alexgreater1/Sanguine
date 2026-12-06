@@ -406,6 +406,40 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    (0x3C000000+), so AddStreams draws them as one jet (its sort now breaks same-age ties by position along velocity); streaks
    (SmearLine, 3 pieces + tip drop) from k 1.4. Everything capped by what the pool round it holds (60 %). FlyBudget 150, 90/s
    (was 60). Status "explosion splashes N, splash fingers N, hardest splash k". Owner: works (pushed).
+30. Smear stains (owner: with AllBloodFluid the game's dry smear marks are gone and smears look worse). The game's marks
+   share batch meshes (BloodCanvas.Batch per area, all kinds mixed), so smears can't be un-hidden alone. Now every floor
+   game smear piece (LayGameSmear) also lays dried drag lines straight into the fluid's stain (LayDragMarks -> StainLine:
+   splat kind 2000 in splatB.y, sim SplatAmount's `dried` out -> stain, capped at 0.6 mm; no liquid). Lines sit on a
+   world lattice across the drag (spacing max(1.7 cells, 11 mm), weight/width hashed from the lattice number) so
+   consecutive pieces continue the same lines; trimmed 1.2 sigma at each end so joins don't double up. Peak 0.28 mm x
+   SmearStains x weight x game film (mm/0.004, 0.5..1.6), fainter at the band's edges. Not on a live tile yet: retried
+   for 1.5 s (pendingMarks). Laid even when the smear ml budget is spent. Setting SmearStains (1, menu "Smear stains").
+   Status "dried drag marks N, waited for the floor M, lost K". Owner: too dark and solid: peak cut to 0.07 mm.
+   Owner: still not see-through (dried stain drew at ~0.92 alpha however thin). Surface shader: floor stain alpha x
+   lerp(0.3, 1, (show stain - STAIN_EDGE) / 0.04 mm): faint marks ~30 %, built-up stain solid (also softens the edges
+   of ordinary residue trails). Owner: looked watery (pale pink + see-through): thin floor stain now keeps the dark
+   end's colour (sk >= 0.75 x thinness), min alpha 0.35. Owner: still not red enough (the dark end is brown: mauve
+   over a light floor): thin floor stain now goes to base x 0.8 (a clean red, any blood colour), min alpha 0.45.
+   Waiting for the owner's test.
+31. Wall blood look (someone called it terrible; owner's screenshot: runs ~3 cm wide lumpy noodles with polka-dot beads).
+   Cause: walls drew from the 3x3-blurred depth cut at 0.01 mm, so anything over a few tenths of a mm showed the blur's
+   whole ~4-cell width. Surface shader WallShape (walls only): raw state depth/residue rebuilt with a 4x4 Catmull-Rom,
+   cut at min(0.7 x the deepest of the 4 nearest cells, 0.2 mm) (residue 0.55 x, 0.04 mm) with a little noise: thin
+   runs ~6 mm, heads 1-2 cm, residue trails ~1 cell. wet x 0 outside the liquid outline; rounded edge from the margin's
+   screen-space gradient (k = WALL_THICK x depth / 0.06 mm). Owner: better, but blocky in places and bright red
+   jelly-bean dots. The cut's reference (max of the 4 nearest cells) jumped cell to cell (steps, crescent slivers):
+   now a 4x4 B-spline blur of the same fetches, x 1.0 (residue x 0.8). The interior-darkening rings fetch whole
+   cells; at 0.4 mm on thin wall films that drew shaded rectangles: walls now saturate at 0.06 mm. Deep beads on
+   walls darken like a film's middle (interior >= c / 0.4 mm). Owner: rectangles gone, but cubey / pixelated, worst
+   from afar: one-cell runs drawn from RAW cells show the 8 mm grid. Now WallShape reads the blurred show texture
+   (same Catmull-Rom vs B-spline cut, x 1.1, cap 0.1 mm; residue x 0.9, cap 0.02 mm): runs ~1-1.5 cm, smooth; and
+   it eases back to the old soft outline where a cell is <= 2 px on screen (cellPx from fwidth). Owner: a lot better.
+   Then (owner picked) body + patch-edge cut-offs. Body: walls brighten where the surface faces up (bead/run tops,
+   rims; -dz x 2.5, +22 %) and darken where it faces down (-30 %), thin wall film (< 0.15 mm) half as glossy.
+   Cut-offs: a splat's part over a tile edge onto a neighbour still being scanned was dropped (square cut): now kept
+   in Tile.Parts (SplatOnto; Splat's neighbour parts and RouteWallStreak's) and laid when that tile is ready; wall
+   tiles spawn a neighbour from 0.3 x SpawnEdgeDepth (0.06 mm) at the edge (films there never reached 0.2 mm).
+   Status (perf part) "splat parts over a tile edge waited for its scan N, laid M". Waiting for the owner's test.
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`

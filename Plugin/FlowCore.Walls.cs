@@ -414,7 +414,7 @@ internal sealed partial class FlowCore
         {
             if (dist[d] > reach) continue;
             var nb = d == 2 ? WallNeighbour(t, 2) : SpawnNeighbour(t, d);
-            if (nb != null && nb.Ready) AddSplat(nb, a, sigma / cell, amp, froth, b);
+            if (nb != null) SplatOnto(nb, a, sigma / cell, amp, froth, b);
         }
     }
 

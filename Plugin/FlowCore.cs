@@ -28,6 +28,9 @@ internal sealed class Tile
     public TileView View;
     public readonly Tile[] Nb = new Tile[4];          // L(-x) R(+x) D(-z) U(+z); on walls -U +U down up
     public readonly List<PendingDrop> Pending = new(); // deposits that arrived before the bake finished
+    // (0.6.3) the parts of splats on a neighbour that reach over onto this tile before it is scanned
+    // (dropped before, so blood near a new tile's edge was cut off in a straight line)
+    public readonly List<PendingPart> Parts = new();
 
     // A wall tile lies in a wall's plane: Origin is its corner, U runs along the wall, V up it
     // and N out of it; its cells are (U, V) instead of (x, z). Floors: U = +x, V = +z, N = up.
@@ -43,6 +46,13 @@ internal sealed class Tile
     public float LocalV(Vector3 p) => IsWall
         ? (p.x - Origin.x) * V.x + (p.y - Origin.y) * V.y + (p.z - Origin.z) * V.z
         : p.z - Z0;
+}
+
+internal struct PendingPart
+{
+    public Vector3 P, End;
+    public float SigPx, Amp, Froth, Ox;
+    public bool Line;
 }
 
 internal struct PendingDrop
@@ -840,6 +850,7 @@ internal sealed partial class FlowCore
         {
             if (t == null) continue;
             t.Pending.Clear();
+            t.Parts.Clear();
             t.MaxDepth = 0f;
         }
         drains.Clear();
@@ -1109,7 +1120,7 @@ internal sealed partial class FlowCore
         {
             if (dist[d] > spawnReach) continue;
             var nb = SpawnNeighbour(t, d);
-            if (nb != null && nb.Ready && dist[d] < reach) AddSplat(nb, p, sigPx, amp, froth);
+            if (nb != null && dist[d] < reach) SplatOnto(nb, p, sigPx, amp, froth, null);
         }
     }
 
@@ -1129,6 +1140,16 @@ internal sealed partial class FlowCore
         if (amp > 0f) t.LastFed = Time.time;
         splatB.Add(new Vector4(t.Index, PackFrothOx(froth), ex, ez));
         if (froth > 0.01f) frothActive = true;
+    }
+
+    // A splat's part on a neighbouring tile: now if it is scanned, else once it is (0.6.3).
+    private int partsWaitingSinceLog, partsLaidSinceLog;
+    private void SplatOnto(Tile nb, Vector3 p, float sigPx, float amp, float froth, Vector3? end)
+    {
+        if (nb.Ready) { AddSplat(nb, p, sigPx, amp, froth, end); return; }
+        if (amp <= 0f || nb.Parts.Count >= 512) return;            // (the mop and splash hollows don't wait)
+        nb.Parts.Add(new PendingPart { P = p, End = end ?? p, Line = end.HasValue, SigPx = sigPx, Amp = amp, Froth = froth, Ox = splatOx });
+        partsWaitingSinceLog++;
     }
 
     // A continuous streak of blood from a to b (smears): one splat along the whole segment, given
@@ -1415,6 +1436,14 @@ internal sealed partial class FlowCore
         simMeshDirty = nbrDirty = true;
         foreach (var d in t.Pending) Splat(t, d.P, d.Ml, d.Froth, d.Sigma);
         t.Pending.Clear();
+        if (t.Parts.Count > 0)
+        {
+            float keepOx = splatOx;
+            foreach (var q in t.Parts) { splatOx = q.Ox; AddSplat(t, q.P, q.SigPx, q.Amp, q.Froth, q.Line ? (Vector3?)q.End : null); }
+            splatOx = keepOx;
+            partsLaidSinceLog += t.Parts.Count;
+            t.Parts.Clear();
+        }
     }
 
     private void ShowTile(Tile t)
@@ -2811,9 +2840,12 @@ internal sealed partial class FlowCore
             maxDepthSeen = Math.Max(maxDepthSeen, deepest);
             maxShownSeen = Math.Max(maxShownSeen, raw[m + 3]);
             if (spawned >= 8) continue;
+            // (0.6.3) walls from a third of it: films there are thin (held by WallStick), and one
+            // reaching the edge waited, cut off straight, until 0.2 mm had backed up against it
+            float need = t.IsWall ? edge * 0.3f : edge;
             for (int d = 0; d < 4 && spawned < 8; d++)
             {
-                if (raw[e + d] > edge && t.Nb[d] == null)
+                if (raw[e + d] > need && t.Nb[d] == null)
                 {
                     if (SpawnNeighbour(t, d) != null) spawned++;
                 }
@@ -2829,7 +2861,9 @@ internal sealed partial class FlowCore
             if (t?.View != null && t.View.Lod >= 0 && t.View.Lod < n.Length) n[t.View.Lod]++;
         string reads = asyncRead ? (readOrientKnown ? "async" : "async (checking)") : "ReadPixels";
         string scan = $"tiles scanned {bakeTilesDone} (blocks filled in {bakeBlocksFilled}, scanned cell by cell {bakeBlocksScanned}, " +
-                      $"queries {bakeQueries}, slowest frame {bakeMsMax:0.0} ms, most waiting {bakeWaitMax}{(boxBroken ? ", no box test" : "")})";
+                      $"queries {bakeQueries}, slowest frame {bakeMsMax:0.0} ms, most waiting {bakeWaitMax}{(boxBroken ? ", no box test" : "")}; " +
+                      $"splat parts over a tile edge waited for its scan {partsWaitingSinceLog}, laid {partsLaidSinceLog})";
+        partsWaitingSinceLog = partsLaidSinceLog = 0;
         bakeWaitMax = 0;
         bakeTilesDone = bakeBlocksFilled = bakeBlocksScanned = bakeQueries = 0;
         bakeMsMax = 0;
