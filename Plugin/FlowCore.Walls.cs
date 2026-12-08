@@ -524,7 +524,8 @@ internal sealed partial class FlowCore
         pl.Tiles++;
         bakeQueue.Add(t);
         clearOps.Add(idx);
-        GhostRevive(t);
+        bool revived = SettledRevive(t);                      // (0.6.4) a settled tile here comes back whole
+        if (!revived) GhostRevive(t);
         ResetDrains(idx);
         for (int d = 0; d < 4; d++)
             if (wallTiles.TryGetValue((pl.Id, iu + Dx[d], iv + Dz[d]), out var nb) && nb.Nb[d ^ 1] == null)
@@ -533,6 +534,7 @@ internal sealed partial class FlowCore
                 nb.Nb[d ^ 1] = t;
             }
         nbrDirty = true;
+        if (revived) { bakeQueue.Remove(t); FinishBake(t); }  // its scan was kept: ready at once
         return t;
     }
 

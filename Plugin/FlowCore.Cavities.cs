@@ -105,6 +105,15 @@ internal sealed partial class FlowCore
         public Mesh Mesh;
         public Vector3[] Verts;
         public Vector2[] Wet;
+        // (0.6.4) the mesh's il2cpp arrays, filled by one memory copy (CopyIn), and what it was last
+        // built for: unchanged level and pose = no rebuild
+        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> VertsIl;
+        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector2> WetIl;
+        public float BuiltLevel = float.NaN;
+        public Vector3 BuiltMouth;
+        // (0.6.4) where the body part was when last posed: still = posed only every 0.1 s
+        public Vector3 ZonePos;
+        public Quaternion ZoneRot;
         public Vector3 PrevMouth, Vel;                  // for sloshing
         public float PrevAt = -1f;
         public float TiltX, TiltZ, TiltVX, TiltVZ;      // the surface's slope from sloshing (rise per metre along x, z)
@@ -252,6 +261,45 @@ internal sealed partial class FlowCore
         catch (Exception e) { core.BreakWounds(e); return false; }
     }
 
+    // (0.6.4) bleeding the clothes soaked up: 60 % of it also wells up into a hollow of the same
+    // body that isn't full yet (the clothes keep theirs; nothing runs over the rim from here)
+    internal static void OnClothTake(BodyBlood blood, Vector3 p, float ml)
+    {
+        var core = self;
+        if (core == null || core.woundsBroken || !Settings.CavityPooling.Value || core.hollows.Count == 0) return;
+        try
+        {
+            bool any = false;
+            foreach (var h in core.hollows)
+            {
+                float r = ChannelReach + Math.Min(h.E, 0.15f);
+                if (h.Holds && h.Fill < h.Cap && (p - h.Mouth).sqrMagnitude < r * r) { any = true; break; }
+            }
+            if (!any) return;
+            var body = blood.Body;
+            if (body == null) return;
+            int id = body.Id;
+            Hollow into = null;
+            float best = float.MaxValue;
+            foreach (var h in core.hollows)
+            {
+                if (!h.Holds || h.BodyId != id || h.Fill >= h.Cap) continue;
+                float d2 = (p - h.Mouth).sqrMagnitude, r = ChannelReach + Math.Min(h.E, 0.15f);
+                if (d2 < r * r && d2 < best) { best = d2; into = h; }
+            }
+            if (into == null) return;
+            float add = Math.Min(ml * 0.6f, into.Cap - into.Fill);
+            into.Fill += add;
+            core.clothWelledSinceLog++;
+            core.clothWelledMlSinceLog += add;
+            if (rng.NextDouble() < 0.3) AddRipple(into, into.SurfC, add);
+        }
+        catch (Exception e) { core.BreakWounds(e); }
+    }
+
+    private int clothWelledSinceLog;
+    private float clothWelledMlSinceLog;
+
     private bool TakeBodyPut(Vector3 p, float ml, int source)
     {
         Hollow into = null;
@@ -312,14 +360,6 @@ internal sealed partial class FlowCore
         for (int i = wounds.Count - 1; i >= 0; i--)
             if (!wounds[i].Seen) wounds.RemoveAt(i);
         GroupWounds();
-        // the shape of hollows that changed (a few at a time: each is 169 questions to the game)
-        int budget = 3;
-        foreach (var h in hollows)
-        {
-            if (!h.Resample) continue;
-            if (budget-- <= 0) break;
-            SampleHollow(h);
-        }
     }
 
     private void NoteCrater(RagdollBody b, HumanoidTissue t, HumanoidTissue.Crater c)
@@ -843,13 +883,28 @@ internal sealed partial class FlowCore
         try
         {
             ReadWounds(now);
+            // the shape of one hollow that changed a frame (each is 169 questions to the game; 0.6.3
+            // asked up to 3 in one frame every 0.5 s: hitches)
+            foreach (var hs in hollows)
+                if (hs.Resample) { SampleHollow(hs); samplesSinceLog++; break; }
             for (int i = hollows.Count - 1; i >= 0; i--)
             {
                 var h = hollows[i];
                 if (h.Body == null || h.Body.WasCollected || h.Zone == null || h.Zone.WasCollected) { RemoveHollow(i, false); continue; }
                 if (!h.Sampled) continue;
                 // empty hollows only need to know now and then whether they face up
-                if (h.Fill > 0f || h.ShownFill > 0.01f || now >= h.PoseAt) { h.PoseAt = now + 0.1f; PoseHollow(h); Slosh(h, now); }
+                // (0.6.4) and filled ones only when their body part moved (else every 0.1 s too)
+                bool due = now >= h.PoseAt;
+                if (!due && (h.Fill > 0f || h.ShownFill > 0.01f))
+                {
+                    var zt = h.Zone.transform;
+                    Vector3 zp = zt.position;
+                    Quaternion zr = zt.rotation;
+                    due = (zp - h.ZonePos).sqrMagnitude > 1e-6f || Quaternion.Dot(zr, h.ZoneRot) < 0.99999f;
+                    if (due) { h.ZonePos = zp; h.ZoneRot = zr; }
+                }
+                if (due) { h.PoseAt = now + 0.1f; PoseHollow(h); posesSinceLog++; }
+                if (h.Fill > 0f || h.ShownFill > 0.01f) Slosh(h, now);
                 if (h.Holds)
                 {
                     if (h.Fill > h.Cap) { Spill(h, h.Fill - h.Cap); h.Fill = h.Cap; }   // tipped a little, or cut shallower: the excess runs over
@@ -1023,6 +1078,11 @@ internal sealed partial class FlowCore
         if (level <= h.Floor + 0.0005f) { HideHollow(h); return; }
         h.Level = level;
         if (h.View == null) MakeHollowView(h);
+        else if (MathF.Abs(level - h.BuiltLevel) < 0.0002f && (h.Mouth - h.BuiltMouth).sqrMagnitude < 1e-6f)
+        {
+            SetHollowLook(h);                              // same surface: only the slosh / ripples move
+            return;
+        }
 
         // Each grid point's surface point: where the level crosses its line from the skin down to
         // the floor. Wet where the floor there is under the level, fading out over the last 2.5 mm
@@ -1047,14 +1107,24 @@ internal sealed partial class FlowCore
         }
         h.SurfC = wetN > 0 ? new Vector3(sx / wetN, level, sz / wetN) : origin;
         h.SurfR = Math.Max(0.005f, MathF.Sqrt(wetArea / MathF.PI));
-        h.Mesh.vertices = h.Verts;
-        h.Mesh.uv = h.Wet;
+        CopyIn(h.Verts, h.VertsIl, h.Verts.Length);
+        CopyIn(h.Wet, h.WetIl, h.Wet.Length);
+        h.Mesh.vertices = h.VertsIl;
+        h.Mesh.uv = h.WetIl;
+        h.BuiltLevel = level;
+        h.BuiltMouth = h.Mouth;
+        meshBuildsSinceLog++;
         h.Mesh.bounds = new Bounds(Vector3.zero, new Vector3(h.E * 3.2f, 0.2f, h.E * 3.2f));
         var t0 = h.View.transform;
         t0.position = origin;
         t0.rotation = Quaternion.identity;
         t0.localScale = Vector3.one;
+        SetHollowLook(h);
+    }
 
+    private void SetHollowLook(Hollow h)
+    {
+        float level = h.Level;
         // sloshing may lean it no more than keeps its edge in the blood
         float depth = level - h.Floor;
         float tilt = MathF.Sqrt(h.TiltX * h.TiltX + h.TiltZ * h.TiltZ), most = Math.Min(0.4f, 0.6f * depth / h.SurfR);
@@ -1091,9 +1161,13 @@ internal sealed partial class FlowCore
                 tri[q++] = a; tri[q++] = c; tri[q++] = b;
                 tri[q++] = b; tri[q++] = c; tri[q++] = d;
             }
+        h.VertsIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(G * G);
+        h.WetIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector2>(G * G);
+        RawArraysOk(h.VertsIl);
+        h.BuiltLevel = float.NaN;
         var m = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-        m.vertices = h.Verts;
-        m.uv = h.Wet;
+        m.vertices = h.VertsIl;
+        m.uv = h.WetIl;
         m.normals = nrm;
         m.tangents = tan;
         m.triangles = tri;
@@ -1108,7 +1182,7 @@ internal sealed partial class FlowCore
         mr.sharedMaterial = blobMat;
         mr.shadowCastingMode = ShadowCastingMode.Off;
         mr.receiveShadows = true;
-        mr.lightProbeUsage = LightProbeUsage.Off;
+        mr.lightProbeUsage = LightProbeUsage.BlendProbes;   // (0.6.4) lit by the level's probes (AirLight)
         mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
         h.View = go;
         h.Rend = mr;
@@ -1134,11 +1208,15 @@ internal sealed partial class FlowCore
                $"fullest {fullest:0.#}/{fullCap:0.#} ml, {level * 100f:0.0} of {rim * 100f:0.0} cm deep), drips from bodies with hollows facing up {dripsNearUpSinceLog} " +
                $"(started in one {dripsInSinceLog}, elsewhere in its wound channel {dripsBelowSinceLog}, {dripsMovedSinceLog} of those welled up into it), " +
                $"drips kept in wounds {capturedSinceLog} ({capturedMlSinceLog:0.#} ml), body bleeding welled up into them {putsTakenSinceLog} ({putMlSinceLog:0.#} ml), " +
-               $"spill drops {spillDropsSinceLog}";
+               $"soaked into clothes and welled up {clothWelledSinceLog} ({clothWelledMlSinceLog:0.#} ml), spill drops {spillDropsSinceLog}, shapes sampled {samplesSinceLog}, posed {posesSinceLog}, surfaces rebuilt {meshBuildsSinceLog}";
     }
+
+    private int samplesSinceLog, posesSinceLog, meshBuildsSinceLog;
 
     private void ResetWoundCounters()
     {
+        samplesSinceLog = posesSinceLog = meshBuildsSinceLog = clothWelledSinceLog = 0;
+        clothWelledMlSinceLog = 0f;
         dripsNearUpSinceLog = dripsInSinceLog = dripsBelowSinceLog = dripsMovedSinceLog = 0;
         capturedSinceLog = spillDropsSinceLog = openingsSinceLog = putsTakenSinceLog = 0;
         capturedMlSinceLog = putMlSinceLog = 0f;

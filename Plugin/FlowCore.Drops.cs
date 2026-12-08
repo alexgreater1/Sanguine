@@ -124,10 +124,16 @@ internal sealed partial class FlowCore
                 else a = camRight;
                 var b = Cross(nrm, a);
                 float speed = MathF.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-                // at least about a pixel and a half wide, so far drops don't flicker; at most
-                // MaxDrawnDrop across (the game's biggest gush drops read as blobs past that)
-                float halfW = Math.Max(Math.Min(dia * size, MaxDrawnDrop) * 0.5f, dist * 0.0009f);
-                float halfL = halfW * (1f + Math.Min(speed * 0.15f, 2.5f));
+                // at most MaxDrawnDrop across (the game's biggest gush drops read as blobs past that).
+                // Far away a drop is kept about a pixel wide so it doesn't flicker, but (0.6.4) drawn
+                // only in part (screen-door, uv2.y = share of its pixels left out), as much as it is
+                // smaller than that pixel, and not stretched past its real length: a 2 mm drop 20 m
+                // off was a solid 4 x 13 cm streak, so shots from afar threw huge blobs
+                float realW = Math.Min(dia * size, MaxDrawnDrop) * 0.5f;
+                float halfW = Math.Max(realW, dist * 0.0008f);
+                float thin = 1f - realW / halfW;
+                float halfL = Math.Max(realW * (1f + Math.Min(speed * 0.15f, 2.5f)), halfW);
+                if (thin > 0.05f) dropsThinned++;
                 OxAdd(p, d.Sat, speed);
                 float ox = oxOn ? OxOfSat(d.Sat) : 0f;
                 // drops from one wound, close in time and space, are a stream (fast bleeding):
@@ -139,13 +145,16 @@ internal sealed partial class FlowCore
                     {
                         Key = ((long)d.Source << 16) ^ ((long)(byte)d.Part << 8) ^ (long)(byte)kind,
                         Age = d.Age, P = p, V = v, HalfW = halfW, Ox = ox, Speed = speed, Q = drawn,
-                        Spurt = kind == BloodDroplets.Kind.Spurt
+                        Spurt = kind == BloodDroplets.Kind.Spurt, Thin = thin
                     });
                 int o = drawn * 4;
-                SetDropVertex(o,     p, a, b, -halfL, -halfW, nrm, -1f, -1f, ox);
-                SetDropVertex(o + 1, p, a, b,  halfL, -halfW, nrm,  1f, -1f, ox);
-                SetDropVertex(o + 2, p, a, b,  halfL,  halfW, nrm,  1f,  1f, ox);
-                SetDropVertex(o + 3, p, a, b, -halfL,  halfW, nrm, -1f,  1f, ox);
+                // (0.6.4) uv = corner x the bead's half size, the quad DropMargin bigger: the shader
+                // ray-traces the bead from each eye inside it (CarlFlowDrops, DROP_MARGIN)
+                float mL = halfL * DropMargin, mW = halfW * DropMargin;
+                SetDropVertex(o,     p, a, b, -mL, -mW, nrm, -halfL, -halfW, ox, thin);
+                SetDropVertex(o + 1, p, a, b,  mL, -mW, nrm,  halfL, -halfW, ox, thin);
+                SetDropVertex(o + 2, p, a, b,  mL,  mW, nrm,  halfL,  halfW, ox, thin);
+                SetDropVertex(o + 3, p, a, b, -mL,  mW, nrm, -halfL,  halfW, ox, thin);
                 lx = Math.Min(lx, p.x); ly = Math.Min(ly, p.y); lz = Math.Min(lz, p.z);
                 hx = Math.Max(hx, p.x); hy = Math.Max(hy, p.y); hz = Math.Max(hz, p.z);
                 drawn++;
@@ -185,13 +194,13 @@ internal sealed partial class FlowCore
         }
     }
 
-    private void SetDropVertex(int i, Vector3 p, Vector3 a, Vector3 b, float along, float across, Vector3 nrm, float u, float v, float ox)
+    private void SetDropVertex(int i, Vector3 p, Vector3 a, Vector3 b, float along, float across, Vector3 nrm, float u, float v, float ox, float thin = 0f)
     {
         mPos[i] = new Vector3(p.x + a.x * along + b.x * across, p.y + a.y * along + b.y * across, p.z + a.z * along + b.z * across);
         mNor[i] = nrm;
         mTan[i] = new Vector4(a.x, a.y, a.z, 1f);                  // with the normal: bitangent = b
         mUv[i] = new Vector2(u, v);
-        mUv2[i] = new Vector2(ox, 0f);
+        mUv2[i] = new Vector2(ox, thin);
     }
 
     // the first n elements of a managed array into an il2cpp one: one memory copy (header: klass,
@@ -218,9 +227,10 @@ internal sealed partial class FlowCore
     }
 
     // ---- streams (0.5.9): fast bleeding drawn as a continuous jet, not a string of beads ----
-    private struct StreamPt { public long Key; public float Age, HalfW, Ox, Speed; public Vector3 P, V; public int Q; public bool Spurt, Joined, HasUp; }
+    private struct StreamPt { public long Key; public float Age, HalfW, Ox, Speed, Thin; public Vector3 P, V; public int Q; public bool Spurt, Joined, HasUp; }
     private readonly System.Collections.Generic.List<StreamPt> streamPts = new();
-    private int streamPiecesMax, streamFlowMax;
+    private int streamPiecesMax, streamFlowMax, dropsThinned;
+    private const float DropMargin = 1.15f;                    // = DROP_MARGIN in CarlFlowDrops.shader
     private const float StreamWidth = 0.65f;   // 0.85 looked like wide silly string, 0.45 too thin   // a stream's width, as a share of its drops' drawn width
 
     // Drops from the same wound (source body, body part, kind) that left close behind each other
@@ -291,12 +301,13 @@ internal sealed partial class FlowCore
             if (!spurt) flow++;
             float halfL = la * 0.5f;
             float ox = (s0.Ox + s1.Ox) * 0.5f;
+            float thin = (s0.Thin + s1.Thin) * 0.5f;
             int o = drawn * 4;
             // u = 0 everywhere: the shader only rounds it across (a tube), not at the ends
-            SetDropVertex(o,     mid, a, b, -halfL, -halfW, nrm, 0f, -1f, ox);
-            SetDropVertex(o + 1, mid, a, b,  halfL, -halfW, nrm, 0f, -1f, ox);
-            SetDropVertex(o + 2, mid, a, b,  halfL,  halfW, nrm, 0f,  1f, ox);
-            SetDropVertex(o + 3, mid, a, b, -halfL,  halfW, nrm, 0f,  1f, ox);
+            SetDropVertex(o,     mid, a, b, -halfL, -halfW, nrm, 0f, -1f, ox, thin);
+            SetDropVertex(o + 1, mid, a, b,  halfL, -halfW, nrm, 0f, -1f, ox, thin);
+            SetDropVertex(o + 2, mid, a, b,  halfL,  halfW, nrm, 0f,  1f, ox, thin);
+            SetDropVertex(o + 3, mid, a, b, -halfL,  halfW, nrm, 0f,  1f, ox, thin);
             lx = Math.Min(lx, mid.x); ly = Math.Min(ly, mid.y); lz = Math.Min(lz, mid.z);
             hx = Math.Max(hx, mid.x); hy = Math.Max(hy, mid.y); hz = Math.Max(hz, mid.z);
             drawn++;
@@ -311,6 +322,7 @@ internal sealed partial class FlowCore
             {
                 var v = mPos[q];
                 mPos[q] = new Vector3(s.P.x + (v.x - s.P.x) * f, s.P.y + (v.y - s.P.y) * f, s.P.z + (v.z - s.P.z) * f);
+                mUv[q] *= f;                                   // (its size, for the shader's bead)
             }
         }
         if (pieces > streamPiecesMax) streamPiecesMax = pieces;
@@ -325,14 +337,15 @@ internal sealed partial class FlowCore
         {
             dropGo = new GameObject("CarlFlowDrops");
             dropGo.transform.SetParent(root.transform, false);
+            if (drawLayer >= 0) dropGo.layer = drawLayer;     // (0.6.4) where the level's lights reach
             dropGo.transform.position = Vector3.zero;
             dropGo.transform.rotation = NoRotation();
             var mf = new MeshFilter(dropGo.AddComponent(Il2CppType.Of<MeshFilter>()).Pointer);
             dropRenderer = new MeshRenderer(dropGo.AddComponent(Il2CppType.Of<MeshRenderer>()).Pointer);
             dropRenderer.sharedMaterial = dropMat;
             dropRenderer.shadowCastingMode = ShadowCastingMode.Off;
-            dropRenderer.receiveShadows = false;
-            dropRenderer.lightProbeUsage = LightProbeUsage.Off;
+            dropRenderer.receiveShadows = true;                   // (0.6.4) the sun's shadow darkens them (AirLight)
+            dropRenderer.lightProbeUsage = LightProbeUsage.BlendProbes;   // the level's probes: dark rooms, dark drops
             dropRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
             dropMesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
             dropMesh.MarkDynamic();
@@ -406,9 +419,9 @@ internal sealed partial class FlowCore
     {
         string s = dropMat == null ? "flying droplets: game's look (no shader)"
                  : dropsBroken ? "flying droplets: game's look (failed)"
-                 : FluidDropsWanted ? $"flying droplets drawn as fluid, most at once {dropsDrawnMax} (stream pieces {streamPiecesMax}, of them wound drips pouring {streamFlowMax})"
+                 : FluidDropsWanted ? $"flying droplets drawn as fluid, most at once {dropsDrawnMax} (stream pieces {streamPiecesMax}, of them wound drips pouring {streamFlowMax}; far drops drawn in part {dropsThinned})"
                  : "flying droplets: game's look";
-        dropsDrawnMax = streamPiecesMax = streamFlowMax = 0;
+        dropsDrawnMax = streamPiecesMax = streamFlowMax = dropsThinned = 0;
         return s;
     }
 }

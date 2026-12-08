@@ -727,7 +727,7 @@ internal sealed partial class FlowCore
         mr.sharedMaterial = mopMat;
         mr.shadowCastingMode = ShadowCastingMode.Off;                 // (the shader has no shadow pass)
         mr.receiveShadows = true;
-        mr.lightProbeUsage = LightProbeUsage.Off;
+        mr.lightProbeUsage = LightProbeUsage.BlendProbes;   // (0.6.4) lit by the level's probes (AirLight)
         mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
         mopGo.SetActive(false);
         mopShown = false;

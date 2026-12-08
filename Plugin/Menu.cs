@@ -29,6 +29,44 @@ internal static class SanguineMenu
         {
             Plugin.L.LogWarning($"Sanguine: no settings in the game's menu ({e.Message}); the .cfg file still works.");
         }
+        try
+        {
+            var g = AccessTools.Method(typeof(LabHUD), "OnGUI");
+            if (g == null) throw new MissingMethodException("LabHUD.OnGUI");
+            h.Patch(g, postfix: new HarmonyMethod(typeof(SanguineMenu), nameof(OnGUIPostfix)));
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogWarning($"Sanguine: no on-screen notes ({e.Message})");
+        }
+    }
+
+    // (0.6.4) a short note at the top of the screen for a few seconds (e.g. "capture saved"),
+    // drawn in the game's own HUD pass with its button style
+    private static string noteText;
+    private static float noteUntil;
+    private static bool noteBroken;
+
+    internal static void Note(string text, float seconds = 3f)
+    {
+        noteText = text;
+        noteUntil = Time.unscaledTime + seconds;
+    }
+
+    private static void OnGUIPostfix(LabHUD __instance)
+    {
+        if (noteBroken || noteText == null || __instance == null) return;
+        if (Time.unscaledTime > noteUntil) { noteText = null; return; }
+        try
+        {
+            float w = Math.Min(Screen.width * 0.6f, 900f), hgt = 44f;
+            GUI.Label(new Rect((Screen.width - w) * 0.5f, Screen.height * 0.08f, w, hgt), noteText, __instance.uBtn);
+        }
+        catch (Exception e)
+        {
+            noteBroken = true;
+            Plugin.L.LogWarning($"Sanguine: on-screen notes turned off after an error: {e.Message}");
+        }
     }
 
     // Name must match LabHUD.GoreTab's parameter.
@@ -95,17 +133,19 @@ internal static class SanguineMenu
             Number(hud, body, "Luminol glow", Settings.LuminolGlow, 0f, 3f, 0.1f, v => v <= 0f ? "Off" : $"{v:0.0}x", "How brightly sprayed luminol glows");
             IntChoice(hud, body, "Live blood patches", Settings.AtlasSize, new[] { 1024, 2048, 4096 }, new[] { "64", "256", "1024" },
                       "1 m patches of flowing blood at once. 1024 uses ~1.1 GB video memory and more GPU time. After a restart");
+            IntChoice(hud, body, "Settled blood kept", Settings.SettledPatches, new[] { 0, 256, 1024 }, new[] { "Off", "256", "1024" },
+                      "1 m patches of blood that stopped moving, kept at full detail (still wet) and woken when needed. From the next level");
             IntChoice(hud, body, "Old stains kept", Settings.StainPatches, new[] { 256, 1024, 4096 }, new[] { "256", "1024", "4096" },
                       "More 1 m patches of old blood kept as dried stains once the fluid needs their place. From the next level");
-            Number(hud, body, "Tubs and sinks fill (test)", Settings.BasinFill, 0f, 100f, 5f, v => v <= 0f ? "Off" : $"{v:0}x",
-                   "Blood landing in a bathtub or sink fills it up (counts this many times over). Still being tested");
-            Switch(hud, body, "Pools in wounds (test)", Settings.CavityPooling, "Wounds facing up fill with blood and spill over. Still being tested");
+            Switch(hud, body, "Pools in wounds", Settings.CavityPooling, "Wounds facing up fill with blood and spill over");
         }
 
         if (hud.FoldRow(body, "Sanguine: look", lookOpen)) lookOpen = !lookOpen;
         if (lookOpen)
         {
             Number(hud, body, "Shine", Settings.Shine, 0f, 1f, 0.05f, v => $"{v * 100f:0}%", "Wet reflections and glints");
+            Number(hud, body, "Room lighting", Settings.RoomLight, 0f, 1f, 0.05f, v => v <= 0f ? "Off" : $"{v * 100f:0}%",
+                "Shadows and dark corners darken the blood");
             Number(hud, body, "Brightness", Settings.Brightness, 0.3f, 2f, 0.05f, v => $"{v:0.00}x", "Lower: darker blood");
             Number(hud, body, "Serum round old pools", Settings.SerumSeparation, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools left standing well past clotting push out a ring of clear, yellowish serum");
             Number(hud, body, "Clot skin", Settings.ClotSkin, 0f, 2f, 0.05f, v => v <= 0f ? "Off" : $"{v:0.00}", "Pools sitting ~30-70 s (sooner with faster drying) skin over; it tears when disturbed");

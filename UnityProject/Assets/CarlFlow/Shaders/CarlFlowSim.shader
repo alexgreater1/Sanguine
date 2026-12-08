@@ -885,5 +885,105 @@ Shader "Hidden/CarlFlow/Sim"
             }
             ENDCG
         }
+
+        // 15: SETTLEIN (0.6.4) ---------------------------------------------------------
+        //    A settled tile woken again (FlowCore.Settled.cs): its state back from the settled
+        //    store, with the time it spent settled caught up: liquid ages (so it clots and dries
+        //    from there) and darkens. _CFWake: x = seconds settled, y = oxidation gained.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 _CFWake;
+            float4 frag(v2f i) : SV_Target
+            {
+                float4 s = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0));
+                if (s.x > 0) s.z += _CFWake.x;
+                s.w = saturate(s.w + _CFWake.y);
+                return s;
+            }
+            ENDCG
+        }
+
+        // 16: SETTLEDRY (0.6.4) --------------------------------------------------------
+        //    A settled tile dries on the live clock (no flow): one tile's state from the settled
+        //    store (_CFSrc at _CFSrcRect, its bed _CFSrcBed) into an R x R target, _CFWake.x
+        //    seconds on: evaporation, the faster drying once clotted (from the moment it clots
+        //    within that time), ageing and darkening (_CFWake.y). Blocked / drop-off cells as they were.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 _CFWake;
+            sampler2D _CFSrcBed;
+            float4 frag(v2f i) : SV_Target
+            {
+                float2 uv = _CFSrcRect.xy + i.local * _CFSrcRect.zw;
+                float4 s = tex2Dlod(_CFSrc, float4(uv, 0, 0));
+                float b = tex2Dlod(_CFSrcBed, float4(uv, 0, 0)).r;
+                if (b > WALL || b < -WALL) return s;
+                float dt = _CFWake.x;
+                float h = s.x, stain = s.y, age = s.z;
+                if (h > 0)
+                {
+                    float e = _CFDry.x * dt + _CFDry.y * clamp(age + dt - _CFFluid.w, 0.0, dt);
+                    e = min(e, h);
+                    h -= e;
+                    stain += e;
+                    age += dt;
+                }
+                return float4(h, stain, age, saturate(s.w + _CFWake.y));
+            }
+            ENDCG
+        }
+
+        // 17: SETTLESHOW (0.6.4) -------------------------------------------------------
+        //    The settled tile's drawn depth / residue follows its drying: the old show (_CFSrc3 at
+        //    _CFSrcRect) plus the same blur (5x5, walls 3x3: _CFWake.z) of the change in its state
+        //    (new: _CFSrc2, R x R; old: _CFSrc at _CFSrcRect), cells clamped to the tile. Adding the
+        //    change keeps what the live blur took from the neighbours, so no seam at tile edges.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFSrcRect;
+            float4 _CFWake;
+            sampler2D _CFSrc2, _CFSrc3, _CFSrcBed;
+            float4 frag(v2f i) : SV_Target
+            {
+                float Rr = _CFAtlas.z;
+                float2 uvP = _CFSrcRect.xy + i.local * _CFSrcRect.zw;
+                float b = tex2Dlod(_CFSrcBed, float4(uvP, 0, 0)).r;
+                if (b > WALL || b < -WALL) return 0;
+                int2 c = (int2)floor(i.local * Rr);
+                bool wallT = _CFWake.z > 0.5;
+                const float bw5[5] = { 1, 4, 6, 4, 1 };
+                const float bw3[5] = { 0, 1, 2, 1, 0 };
+                float2 sum = 0;
+                [unroll] for (int dz = -2; dz <= 2; dz++)
+                {
+                    [unroll] for (int dx = -2; dx <= 2; dx++)
+                    {
+                        float w = wallT ? bw3[dx + 2] * bw3[dz + 2] : bw5[dx + 2] * bw5[dz + 2];
+                        if (w <= 0) continue;
+                        float2 q = (clamp(c + int2(dx, dz), 0, (int)Rr - 1) + 0.5) / Rr;
+                        float2 now = tex2Dlod(_CFSrc2, float4(q, 0, 0)).xy;
+                        float2 was = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + q * _CFSrcRect.zw, 0, 0)).xy;
+                        sum += w * (now - was);
+                    }
+                }
+                float2 old = tex2Dlod(_CFSrc3, float4(uvP, 0, 0)).xy;
+                return float4(max(old + sum / (wallT ? 16.0 : 256.0), 0.0), 0, 0);
+            }
+            ENDCG
+        }
     }
 }

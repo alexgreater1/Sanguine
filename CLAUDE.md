@@ -439,7 +439,102 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    Cut-offs: a splat's part over a tile edge onto a neighbour still being scanned was dropped (square cut): now kept
    in Tile.Parts (SplatOnto; Splat's neighbour parts and RouteWallStreak's) and laid when that tile is ready; wall
    tiles spawn a neighbour from 0.3 x SpawnEdgeDepth (0.06 mm) at the edge (films there never reached 0.2 mm).
-   Status (perf part) "splat parts over a tile edge waited for its scan N, laid M". Waiting for the owner's test.
+   Status (perf part) "splat parts over a tile edge waited for its scan N, laid M". Owner: confirmed (0.6.3, tag v0.6.3).
+32. After 0.6.3 (owner, in VR): (a) shooting from afar threw huge drops: each drop's quad was at least dist x 0.0009
+   half wide (~1.5 px) and then stretched x3.5 by speed, so a 2 mm drop 20 m off drew 4 x 13 cm. Now at least dist x 0.0008,
+   stretched only by its real size, and drawn in part (screen-door in CarlFlowDrops, uv2.y = 1 - real / drawn width;
+   stream bands take the mean of their two drops). Status "far drops drawn in part N". (b) Old stains pitch black with
+   lots of blood: the ghost stain shader (CarlFlowStain) used Lambert = ambient only (the game's rooms have ~no direct
+   light); now lit like the surface shader (albedo x (0.75 + 0.25 ambient)). Owner: both fixed.
+33. My list of what to improve (owner: do them all in this order): 1 lighting (blood is near self-lit: albedo x (0.75 +
+   0.25 ambient), tiles use global ambient only, probes off, noforwardadd = point/spot lights ignored); 2 tile/atlas
+   design (workarounds: ghosts, edge parts); 3 drops are camera-facing cards (check how they look in VR stereo);
+   4 hand-tuned look numbers (a capture tool: fluid state + screenshot); 5 wound pools / tubs (finish or slim down);
+   6 body blood seam (the game's BloodSkinDeform, see Next). Step 1 first: FlowCore.LightProbe.cs (DebugLog,
+   temporary) logs "Sanguine light probe ..." once a minute, 5 times: ambient mode/colour, pixel lights, camera path,
+   enabled lights by type (nearest 10: colour, intensity, range, shadows) and the renderers within 6 m (shader,
+   material, probe use). Stripped here (don't use): Light.renderMode/cullingMask, Renderer.lightmapIndex,
+   Camera.actualRenderingPath, RenderSettings.ambientSky/Equator/GroundColor/ambientIntensity.
+   Probe results: the game uses Standard-shader scenery (light probes on), real pixel lights (lab: a shadowed
+   directional key + point fills/desk lamp, pixel lights 4; GM_construct: sun + 116 spots, 70 shadowed, pixel lights
+   64), flat ambient (0.32 lab, 0.66 GM_construct), forward path, HDR. No flashlight, no lamps the player carries.
+   Probe removed. Lighting now (CarlFlowRoom.cginc, settings RoomLight 1 / RoomLightLevel 0.4, menu "Room lighting"):
+   blood on a surface (surface, stain, print shaders) is scaled by RoomLight(wpos): the floor's on-screen brightness
+   under it from the shared GrabPass _CFGrab (5 taps 4 cm apart along the surface, half way from mean to max) /
+   RoomLightLevel, clamped 0.06..1.6 (_CFRoom); diffuse, the probe reflection and the stand-in glint scale by it, SSR
+   (already from the grab) and the real sun's glint don't. Stain and print shaders declare the same GrabPass (the stain
+   at Geometry+19 now takes the grab first, so pools no longer see ghost stains in it). Drops and wound pools / tubs
+   (no surface under them) use AirLight: (probe SH lum + 0.5 sun lum (drops only, now receiveShadows)) / (0.9 x level),
+   their renderers now BlendProbes. Same build: jelly ripples (owner: too watery at Thickness 25): drop ripples x(1 -
+   0.95 jelly), the broad undulation x(1 - 0.85 jelly), ripple slope cap 0.45 -> 0.12 at full jelly (_CFRipple.z).
+   Owner: lighting works; pools looked see-through and still too ripply. See-through = the 4 cm taps carried the
+   floor's texture into the blood's brightness: now 13 taps (centre + rings of 6 at 9 and 22 cm), a third of the way
+   from mean to max. Wet floor film alpha 0.8 -> 0.95 at its thinnest (smears / dried stain still see-through).
+   Ripples lower at every thickness: drop ripples x0.7, undulation 0.025 -> 0.017, slope cap 0.45 -> 0.35.
+   Owner: striped pools (copies of the floor's white grout lines / orange stripe, one per tap offset, made worse by
+   leaning to the max tap). Now no max: mean of the 13 taps, then a second mean weighting each tap by closeness to the
+   first (band 0.3 x mean + 0.02, weight squared), so thin lines and cracks drop out. Owner: fixed, but the lines came
+   back under the player's shadow and the shadow looked smeared (any mean of offset taps copies every edge). Now the
+   MEDIAN of the 13 taps (rings at 3.5 and 7 cm; rank by counting): thin lines / cracks ignored, shadow edges kept
+   sharp. Owner: lines fixed, but the player's shadow lost its thin parts (cat ears) and had rough edges (the median
+   drops thin shadow features like grout lines). Now the sun's screen-space shadow (_ShadowMapTexture, surface shader
+   only: CARLFLOW_ROOM_SHADOWS + SHADOWS_SCREEN) is read at the pixel and each tap (ShadowAt); taps on the other side of
+   a shadow edge are pushed to +-1e4 alternately, so the median is taken among taps in the same shadow state.
+   Owner: no change. Guess: tiles were on layer 0 (Default) and the game's sun's culling mask skips it, so the tile
+   pass never had the sun (Lc ~0, the old "no direct light reaches the pools" note) nor SHADOWS_SCREEN. Now tile views
+   and the drops go on the layer blood lands on most (floorLayerSeen from QueueDeposit surfaces; UpdateDrawLayer once a
+   second). DebugLog: "blood drawn on layer N 'name' ...". If the sun now reaches the blood, its 0.3 x Lc x N.L term
+   brightens sunlit blood a little. Owner: still wrong; log: "blood drawn on layer 0 'Default'" = floors are on
+   Default too, so the layer guess was wrong and ShadowAt apparently never sees the shadow (cause unknown; kept,
+   harmless). Last try (owner: then move on, come back later): l = lerp(median, centre tap, sh), sh = 0 when the centre
+   is within 15 % of the median, 1 at 30 % darker: shadows (only ever darker) come through exactly, bright thin lines
+   still drop out; dark cracks may show faintly. Owner: fixed. Mop now AirLight too (probes, BlendProbes).
+   Step 1 (lighting) done; next: step 2, the tile/atlas design.
+34. Step 2, stage 1: settled patches (FlowCore.Settled.cs; setting SettledPatches 256 (0 / 256 / 1024, next level),
+   menu "Settled blood kept"). A tile Release'd by a full atlas is copied whole (sim pass 12 COPYRECT from sCur, bedRT,
+   showRT, frCur, skCur, traceRT) into a settled store (ARGBHalf state, RGFloat bed, RGHalf show/froth, RHalf skin/
+   trace; ~28 B a cell, 256 = ~115 MB) instead of MakeGhost; its TileView stays, drawn by the same surface shader with
+   a property block pointing _CFStateTex/_CFBedTex/_CFShowTex/_CFFrothTex/_CFSkinTex/_CFTraceTex at the store,
+   _CFWaveTex at a zero texture and _CFAtlas at the store's size (TileView.SettledSlot; SetLod adds them). CreateTile /
+   CreateWallTile -> SettledRevive (floors same Ix/Iz, |dy| < 0.9; walls same plane + Ix/Iz) take its Bed/Off (no
+   rescan: FinishBake at once) and RunSettledRestores copies everything back after the clears (pass 15 SETTLEIN: age +=
+   seconds settled where liquid, oxidation caught up via _CFWake). Settled tiles don't change (no drying) while settled.
+   Liquid settled tiles within 4 m of the camera wake (UpdateSettledWake, 1 per 0.25 s, only if a live tile is free or
+   dry). Store full: oldest -> ghost stain (MakeGhost now takes trace/show sources). Clear-blood key: settled -> unstained
+   ghosts. ClearAll: ClearSettled. Status "settled patches (...) N/cap (settled, woken by blood, woken nearby, made
+   stains)". Owner: works.
+   Stage 2: settled blood dries (DrySettled in RunPasses, 8 tiles a frame, each when >= 1 s since its last update):
+   pass 16 SETTLEDRY (evaporation + clotted drying from the moment it clots within dt, age, oxidation; one tile from the
+   store into an R x R temp) and pass 17 SETTLESHOW (old show + the same 5x5 / wall 3x3 blur of the state's change,
+   clamped to the tile: keeps the neighbours' share, no seam), both copied back. Waking catches up only the time since
+   DriedAt. Liquid off once clot + MaxDepth / (dry + evaporation) + 5 s has passed (no more updates or near wakes).
+   Skin and froth don't change while settled. Status adds "drying updates N". Owner: works.
+35. Step 3: drops as real beads (VR stereo). Each drop quad's uv = corner x (half length, half width), the quad
+   DropMargin (1.15) bigger; CarlFlowDrops' vert recovers the centre (pos - (a uv.x + (n x a) uv.y) x DROP_MARGIN) and
+   size; surf ray-traces the eye's ray (_WorldSpaceCameraPos, per eye in VR) against the ellipsoid (half length along
+   the motion, half width across and in depth): clip on a miss, normal from the hit. Stream pieces (uv.x = 0) keep the
+   tube shading. Joined drops shrunk round their centre scale uv too. Owner: works (drops are 3D in VR).
+36. Step 4: capture key (FlowCore.Capture.cs; CaptureKey F9, config only, [Debug]). One press writes
+   BepInEx/Sanguine captures/<yyyyMMdd-HHmmss>/: info.txt (camera, crosshair ray hit: point, normal, collider, layer;
+   the live or settled patch there: kind, MaxDepth, wet/fed ages; the last DebugLog status line = lastStatusLine),
+   cells.csv (64 x 64 cells round the crosshair cell: depth, stain mm, age s, oxidation, show depth/residue mm, floor
+   height over BaseY / wall offset mm, blocked/dropoff; read via COPYRECT into an ARGBFloat R x R RT + ReadNow, from
+   the settled store if settled), view.png (viewCam rendered into an RT, AsyncGPUReadback polled in Tick, own PNG
+   encoder: ZLibStream + CRC32; ScreenCapture / ImageConversion not used) and a copy of the config. Log line
+   "Sanguine: capture saved to ...". Use: owner sends a capture with a look complaint; tune from the numbers.
+   Owner: works. On-screen note added: SanguineMenu.Note(text, s), drawn by a postfix on LabHUD.OnGUI
+   (GUI.Label with the game's uBtn style, top centre, 3 s); "capture saved (...)" / "capture failed".
+37. Step 5 (owner picked): tubs REMOVED (FlowCore.Basins.cs, BasinFillTest, menu row, Route's basinOk; item 15 is
+   history), wound pools finished: on by default as config [Interaction] WoundPools (renamed from
+   CavityPoolingUnfinished so old "off" values are dropped), menu "Pools in wounds". Cheaper: surface mesh rebuilt only
+   when level (0.2 mm) or pose (1 mm) changed, copied in by CopyIn into kept il2cpp arrays (VertsIl/WetIl); filled
+   hollows re-posed (4 FromRest60) only when their HitZone's transform moved, else every 0.1 s; one hollow's shape
+   sampled a frame (was up to 3 in one frame every 0.5 s). Status adds "shapes sampled N, posed N, surfaces rebuilt N";
+   cpu part "wound pools". Owner: fine, but clothed CARLs' wounds pooled only after 10-15 s (log: no drips or Puts at all
+   for ~20 s, then Puts: the game's clothes soak the bleeding first, BodyBlood.ClothTake987/988 etc.). Now a postfix
+   on ClothTake987 + 988 (GameHooks.ClothTakePostfix, __result = ml taken): 60 % of it also fills a not-full hollow
+   of the same body within reach (OnClothTake; the clothes keep theirs). Status "soaked into clothes and welled up N
+   (ml)". Owner: fixed. Step 5 done; step 6 (body blood seam) = the parked BloodSkinDeform idea under Next.
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`

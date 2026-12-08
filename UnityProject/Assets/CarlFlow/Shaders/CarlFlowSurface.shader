@@ -46,7 +46,7 @@ Shader "Hidden/CarlFlow/Surface"
         sampler2D _CFBedTex;     // r = surface height per cell (> 500 blocked, < -500 drop-off), g = wall offset
         sampler2D _CFShowTex;    // smoothed depth (r) and residue (g), for drawing
         sampler2D _CFWaveTex;    // visual ripples: x = surface offset (m)
-        float4 _CFRipple;        // x = ripple strength, y = edge detail
+        float4 _CFRipple;        // x = ripple strength, y = edge detail, z = jelly (0 real blood .. 1 thickest)
         sampler2D _CFFrothTex;   // froth (oxygenated foam) fraction of the liquid
         sampler2D _CFSkinTex;    // clot skin over the liquid, 0..1
         float4 _CFSkinP;         // z = clot skin strength (0 = off)
@@ -82,7 +82,8 @@ Shader "Hidden/CarlFlow/Surface"
 
         bool OnWall() { return _TileInfo.x > 0.5; }
 
-        sampler2D _CFGrab;                                  // GrabPass: the scene behind/around the pools
+        #define CARLFLOW_ROOM_SHADOWS                       // this pass has the sun's screen-space shadows
+        #include "CarlFlowRoom.cginc"                       // _CFGrab (GrabPass) and the room's light (0.6.4)
         UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
         float4 _CFReflect;                                  // x = strength (0 = off), y = 1 if the camera has a depth texture
 
@@ -436,13 +437,14 @@ Shader "Hidden/CarlFlow/Surface"
             // base: about 1x the colour in a normally lit room, a little darker in dim ones
             half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
             c.rgb += s.Albedo * (0.75 + 0.25 * amb);
+            c.rgb *= gRoomL;                                     // (0.6.4) as lit as the floor under it
 
             half3 spec = 0;
             // no direct light reaches the pools here: a soft light above stands in for glints
             if (dot(Lc, half3(0.3, 0.59, 0.11)) < 0.01)
             {
                 L = normalize(half3(0.25, 1.0, 0.35));
-                Lc = gi.indirect.diffuse * 1.2 + 0.1;
+                Lc = (gi.indirect.diffuse * 1.2 + 0.1) * gRoomL;
             }
 
             // sharp reflection of the room, strong only at low angles (Fresnel, F0 of a liquid)
@@ -450,7 +452,8 @@ Shader "Hidden/CarlFlow/Surface"
             half F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
             // (s.Specular: how much of it is left to the room's probe; the rest was found on
             // screen and is already added as Emission, see ScreenReflection)
-            spec += gi.indirect.specular * min(F * 1.2, PEAK_REFL) * s.Gloss * s.Specular;
+            // (the room's probe is the level's sky or a global one: it glowed in dark corners)
+            spec += gi.indirect.specular * min(F * 1.2, PEAK_REFL) * s.Gloss * s.Specular * gRoomL;
             #endif
 
             // soft wet glint on top
@@ -593,6 +596,7 @@ Shader "Hidden/CarlFlow/Surface"
         {
             float2 tuv = IN.tuv;
             bool wallT = OnWall();
+            gRoomL = RoomLight(IN.worldPos);                       // (before any clip / branch: derivatives)
             float2 bed2 = BedNearest2(tuv);
             clip(500.0 - abs(bed2.y));
             clip(0.5 - IN.cliff);
@@ -675,7 +679,7 @@ Shader "Hidden/CarlFlow/Surface"
             float2 wv = float2(Bilin(_CFWaveTex, tuv + float2(tc, 0)).x - Bilin(_CFWaveTex, tuv - float2(tc, 0)).x,
                                Bilin(_CFWaveTex, tuv + float2(0, tc)).x - Bilin(_CFWaveTex, tuv - float2(0, tc)).x) * rg;
             float wl = length(wv);
-            wv *= min(1.0, 0.45 / max(wl, 1e-5));
+            wv *= min(1.0, lerp(0.35, 0.12, _CFRipple.z) / max(wl, 1e-5));   // (0.6.4) lower overall (was 0.45); jelly: low swells only
             dx += wv.x;
             dz += wv.y;
 
@@ -685,7 +689,7 @@ Shader "Hidden/CarlFlow/Surface"
             const float e = 0.35;
             float rx = Fbm(rp + float2(e, 0)) - Fbm(rp - float2(e, 0));
             float rz = Fbm(rp + float2(0, e)) - Fbm(rp - float2(0, e));
-            float ripple = 0.025 * wet * var * (1.0 - skin);
+            float ripple = 0.017 * wet * var * (1.0 - skin) * (1.0 - 0.85 * _CFRipple.z);   // jelly holds still
             dx += rx * ripple;
             dz += rz * ripple;
 
@@ -875,7 +879,8 @@ Shader "Hidden/CarlFlow/Surface"
             // Blood is nearly opaque even when thin: only the very edge of a pool or smear (the
             // last fraction of a millimetre) lets a little of the floor through. (A stronger,
             // wider see-through made it look like red-tinted water.) Wall films stay solid.
-            float film = lerp(wallT ? 0.92 : 0.8, 1.0, saturate(c / 0.00025));
+            // (0.6.4: owner: liquid blood shouldn't be see-through, only smears: floors 0.8 -> 0.95)
+            float film = lerp(0.95, 1.0, saturate(c / 0.00025));
             // (0.6.3) dried stain on floors shows through by how thin it is: faint drag marks and a
             // trail's soft edge are see-through, built-up stain solid (it was ~0.92 however thin)
             float dryA = wallT ? 1.0 : lerp(0.45, 1.0, saturate((stain - STAIN_EDGE) / 0.00004));

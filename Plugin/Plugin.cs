@@ -48,13 +48,14 @@ internal static class Settings
 {
     public static ConfigEntry<bool> Enabled, HideGamePools, DebugLog, Splashes, FlyingDroplets, CavityPooling, WallBlood, FollowColorMod, CeilingBlood, AllBloodFluid,
         FluidDroplets, VomitBlood;
-    public static ConfigEntry<string> BloodColor, Footprints, MopKey, MopWringKey, LuminolKey;
-    public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame, StainPatches;
+    public static ConfigEntry<string> BloodColor, Footprints, MopKey, MopWringKey, LuminolKey, CaptureKey;
+    public static ConfigEntry<int> AtlasSize, TileRes, BakeRaysPerFrame, MaxStepsPerFrame, StainPatches, SettledPatches;
     public static ConfigEntry<float> TileSize, StepRate, Gravity, Thickness, FlowDamping, SpreadDepth, YieldDepth, FrontDepth, MobilityPower,
         ClotSeconds, Evaporation, DryRate, StainPerWetting, OxidiseSeconds, VolumeScale, SplatRadius, SplatRadiusPerSqrtMl,
         DepthExaggeration, SpawnEdgeDepth, Brightness, Shine, Variation, Relief, SplatterVariation, Reflections,
         PoolThickness, PoolRoundness, DragPush, Ripples, EdgeDetail, SmearCarry, LungFroth, CavitySize, WallStick, ClotSkin, PoolTendrils,
-        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen, BasinFill, LuminolGlow, SerumSeparation, FallSplatter, SmearStains;
+        DryingSpeed, SpatterAmount, DropletSize, MouthBlood, BloodOxygen, LuminolGlow, SerumSeparation, FallSplatter, SmearStains,
+        RoomLight, RoomLightLevel;
 
     // Project C.A.R.L. renders in gamma colour space, where shader colours are on-screen colours
     // as they are; only a linear-space game needs the sRGB -> linear conversion. Set at start-up.
@@ -181,6 +182,7 @@ internal static class Settings
         DebugLog = c.Bind("General", "DebugLog", false, "Log tile, deposit and timing information every few seconds.");
 
         AtlasSize = c.Bind("Quality", "AtlasSize", 2048, "Size of the simulation atlas in pixels (1024, 2048 or 4096). Max tiles = (AtlasSize/TileRes)^2: how many 1 m patches of live (flowing) blood there can be at once. 2048 uses about 280 MB of video memory, 4096 about 1.1 GB and more GPU time. Also in the game's Settings > Gore. Applies after restarting the game.");
+        SettledPatches = c.Bind("Quality", "SettledPatches", 256, "How many patches (TileSize square) of blood that has stopped moving are kept at full detail, still wet if they were, once the live fluid needs their place; they come back to life when blood lands on them or you come near (0 = off, 256 or 1024; ~115 or 460 MB of video memory). Older ones become dried stains (StainPatches). Also in the game's Settings > Gore. Applies from the next level load.");
         StainPatches = c.Bind("Quality", "StainPatches", 1024, "How many more patches (TileSize square) of old blood are kept on show as dried stains once the live fluid needs their place (256, 1024 or 4096; ~16, 64 or 256 MB of video memory). Also in the game's Settings > Gore. Applies from the next level load.");
         TileRes = c.Bind("Quality", "TileRes", 128, "Cells across one tile (64, 128 or 256). Cell size = TileSize / TileRes.");
         TileSize = c.Bind("Quality", "TileSize", 1.0f, "Width of one simulated floor tile in metres.");
@@ -198,15 +200,15 @@ internal static class Settings
         FlyingDroplets = c.Bind("Interaction", "FlyingDroplets", true, "Splashes and big drops landing throw real airborne droplets (the game's own), which fly and land. Off = they are placed straight on the floor.");
         // (Renamed from Interaction/CavityPooling, which older versions saved as true: that old
         // entry is now ignored, so the unfinished feature is off for everyone who updates.)
-        CavityPooling = c.Bind("Experimental", "CavityPoolingUnfinished", false, "Being tested (rebuilt in 0.5.7 on the game's own wound craters; overlapping craters are one hollow): wounds facing up fill with blood from their own bleeding, level inside the hollow and up to its rim; it spills over the rim when full and pours out when the body is turned. Changes apply while the game is running.");
+        CavityPooling = c.Bind("Interaction", "WoundPools", true, "Wounds facing up fill with blood from their own bleeding, level inside the wound and up to its rim; it spills over the rim when full and pours out when the body is turned. Changes apply while the game is running.");
         Footprints = c.Bind("Interaction", "Footprints", "Auto", "Bloody footprints after the player steps in blood, fading over a dozen or so steps. Auto = cat paw prints when CARL Silly Cat is installed, shoe prints otherwise. Paws / Shoes = always that. Off = none. Changes apply while the game is running.");
         MopKey = c.Bind("Mop", "MopKey", "Z", "Key that takes out the mop and puts it away (a letter A-Z, ` (backtick), Mouse4, Mouse5, or Off). Its head rests on the floor where you look; hold the left mouse button to scrub (your weapon is put out of sight and doesn't fire while the mop is out). It soaks up pools and scrubs dried blood; once soaked it smears blood around instead, drips when lifted (look up) and flings drops when swung hard. Changes apply while the game is running.");
         MopWringKey = c.Bind("Mop", "MopWringKey", "`", "Key that wrings the mop out: everything it soaked up pours out under it. Changes apply while the game is running.");
         LuminolKey = c.Bind("Mop", "LuminolKey", "J", "Hold this key to spray luminol where you look (a letter A-Z, ` (backtick), Mouse4, Mouse5, or Off). Where blood has ever been, the sprayed patch glows blue for about 30 seconds, even after the mop has cleaned it up. Changes apply while the game is running.");
+        CaptureKey = c.Bind("Debug", "CaptureKey", "F9", "Press to save a capture for tuning the blood's look: a picture of the view, the fluid's numbers under the crosshair, the last status line and a copy of this config, into BepInEx/Sanguine captures (a key name such as F9, a letter, Mouse4, Mouse5, or Off).");
         LuminolGlow = c.Bind("Mop", "LuminolGlow", 1.0f, "How brightly luminol glows (0 = no glow, 3 = very bright). Changes apply while the game is running.");
         CavitySize = c.Bind("Interaction", "CavitySize", 1.0f, "How much blood a wound can hold before it spills over (multiplier). Changes apply while the game is running.");
         SmearCarry = c.Bind("Interaction", "SmearCarry", 1.0f, "How much blood things pick up from pools and smear along behind them in streaks (0 = none). Changes apply while the game is running.");
-        BasinFill = c.Bind("Interaction", "BasinFillTest", 0f, "(Test, not working well yet) Bathtubs, sinks and other basins fill up with the blood that lands in them, as a level pool that rises and spills over the rim when full. Blood landing in one counts this many times over, so a tub can visibly fill (0 = off: basins hold blood like any floor). Changes apply while the game is running.");
         SmearStains = c.Bind("Interaction", "SmearStains", 1.0f, "With AllBloodFluid on, the game's own smear marks are hidden with its other stains; this lays them again in the fluid as dried, streaky drag marks (dark, uneven lines along the drag) under the wet smear. 0 = off, 2 = darker and wider. Changes apply while the game is running.");
         FallSplatter = c.Bind("Interaction", "FallSplatter", 1.0f, "Bodies that hit the ground (or a wall) hard burst blood: a smeared pool, streaks flung across the floor and drops thrown out, more the harder they land (a little from about a 5 m fall, a lot from about 45 m: the game's metres look short). 0 = off, 3 = very messy. The player's own body is left out. Changes apply while the game is running.");
         MouthBlood = c.Bind("Interaction", "MouthBlood", 1.0f, "Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up, a wounded stomach or upper gut makes them vomit it; unconscious and freshly dead bodies let it run out of the mouth (0 = off, 1 = normal, up to 3 = much more). Changes apply while the game is running.");
@@ -247,6 +249,8 @@ internal static class Settings
         Ripples = c.Bind("Look", "Ripples", 1.0f, "Soft ripples across pools when drops land or things move through them (0 = still surface, 2 = strong). Changes apply while the game is running.");
         EdgeDetail = c.Bind("Look", "EdgeDetail", 1.0f, "How splashy and scalloped pool edges are (0 = smooth outlines). Changes apply while the game is running.");
         Brightness = c.Bind("Look", "Brightness", 1.0f, "Multiplier on the blood colour. Lower = darker. Changes apply while the game is running.");
+        RoomLight = c.Bind("Look", "RoomLight", 1.0f, "How much the room's lighting reaches the blood: dark corners and shadows darken it, bright spots brighten it, as the floor or wall under it is lit (0 = the old even look, bright everywhere). Changes apply while the game is running.");
+        RoomLightLevel = c.Bind("Look", "RoomLightLevel", 0.4f, "How bright the floor under blood must be drawn (0.05-1, on-screen brightness) for the blood to show its full colour: lower = blood brighter overall in the dark, higher = darker. Changes apply while the game is running.");
         Shine = c.Bind("Look", "Shine", 0.6f, "How much wet blood shimmers: reflections of the room and small glints (0 = matte, 1 = very glossy). Changes apply while the game is running.");
         FluidDroplets = c.Bind("Look", "FluidDroplets", true, "While all blood is fluid: blood flying through the air is drawn as Sanguine's fluid too (glossy beads of the same blood as the pools, stretched along their motion) instead of the game's own droplet particles. Where they fly and land is still the game's. Changes apply while the game is running.");
         DropletSize = c.Bind("Look", "DropletSize", 2.0f, "How big flying droplets are drawn, as a multiple of their real size (2 = twice as wide, which matches the splats they leave on the floor better). Only changes the look, not how much blood they carry. Changes apply while the game is running.");

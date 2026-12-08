@@ -80,6 +80,11 @@ internal static class GameHooks
         // into the hollow instead (FlowCore.Cavities)
         if (Hook(h, typeof(BodyBlood), nameof(BodyBlood.Put), nameof(BodyPutPrefix), null) == 0)
             Plugin.L.LogWarning("Sanguine: pools in wounds only fill from the game's drips (the body's bleeding onto the floor isn't followed)");
+        // (0.6.4) clothes soak up a covered wound's bleeding first (10-20 s with no drips or Puts):
+        // a share of it wells up into the wound's pool too
+        int cloth = Hook(h, typeof(BodyBlood), nameof(BodyBlood.ClothTake988), null, nameof(ClothTakePostfix))
+                  + Hook(h, typeof(BodyBlood), nameof(BodyBlood.ClothTake987), null, nameof(ClothTakePostfix));
+        if (cloth == 0) Plugin.L.LogWarning("Sanguine: pools in wounds under clothes fill only once the clothes are soaked");
 
         // "All blood is fluid": blood the game only ever paints as marks (FlowCore.AllBlood)
         // Not SmearCut / SmearSegment / SmearLay: they take `ref SmearPiece` (see SafeToHook).
@@ -284,6 +289,14 @@ internal static class GameHooks
         catch { /* never disturb the game's bleeding */ }
         try { return !FlowCore.OnBodyPut(__instance, p, ml); }
         catch { return true; }
+    }
+
+    // Names must match BodyBlood.ClothTake987/988's parameter p; __result = ml the clothes took.
+    private static void ClothTakePostfix(BodyBlood __instance, Vector3 p, float __result)
+    {
+        if (broken || !(__result > 0f)) return;
+        try { FlowCore.OnClothTake(__instance, p, __result); }
+        catch { /* never disturb the game's bleeding */ }
     }
 
     // Names must match LabEffects.Deposit's parameters.

@@ -20,6 +20,7 @@ Shader "Hidden/CarlFlow/Blob"
         #pragma surface surf Blood vertex:vert alpha:fade noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap noshadow
         #pragma target 3.5
         #include "UnityPBSLighting.cginc"
+        #include "CarlFlowRoom.cginc"   // AirLight
 
         float4 _CFColor;    // blood colour, in the shader's colour space
         float4 _CFTint;     // x = brightness, y = shine, w = opacity (CARL Blood Colors)
@@ -90,16 +91,20 @@ Shader "Hidden/CarlFlow/Blob"
             #if defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_LIGHT_FUNCTION_APPLY_INDIRECT)
             half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
             c.rgb += s.Albedo * (0.75 + 0.25 * amb);
+            // (0.6.4) as lit as the spot it is in: the level's light probes (no sun: this shader
+            // gets no shadows, so the sun would light pools in dark rooms)
+            half air = AirLight(gi.indirect.diffuse, half3(0, 0, 0));
+            c.rgb *= air;
             // stand-in light from an angle (not straight above), so a pool seen from above gets a
             // small glint rather than lighting up all over
             if (dot(Lc, half3(0.3, 0.59, 0.11)) < 0.01)
             {
                 L = normalize(half3(0.6, 0.65, 0.45));
-                Lc = gi.indirect.diffuse * 1.2 + 0.1;
+                Lc = (gi.indirect.diffuse * 1.2 + 0.1) * air;
             }
             half nv = saturate(dot(n, viewDir));
             half F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
-            c.rgb += gi.indirect.specular * min(F * 0.5, 0.22) * s.Gloss;   // (more made it look pale, like milky water)
+            c.rgb += gi.indirect.specular * min(F * 0.5, 0.22) * s.Gloss * air;   // (more made it look pale, like milky water)
             #endif
             half nh = saturate(dot(n, normalize(L + viewDir)));
             c.rgb += Lc * pow(nh, 260.0) * 0.75 * s.Gloss;           // small, sharp wet glints that move with the ripples

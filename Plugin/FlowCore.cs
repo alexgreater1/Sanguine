@@ -69,6 +69,7 @@ internal sealed class TileView
     public MeshFilter Filter;
     public int Lod = -1;                               // which grid mesh it draws with (0 = full detail)
     public Vector4 Rect, Info;                         // its _TileRect / _TileInfo (Info.z = mesh spacing)
+    public int SettledSlot = -1;                       // (0.6.4) drawing a settled tile from the settled store
 }
 
 /// <summary>
@@ -170,6 +171,7 @@ internal sealed partial class FlowCore
             var rb = surface.attachedRigidbody;
             if (rb != null && !rb.isKinematic) return;      // loose props move; skip them
             if (wall && rb != null) return;                 // doors and other moving walls
+            if ((uint)layer < 32u) floorLayerSeen[layer]++;
         }
         depositsSeen++;
         if (wall && wallDepositsSeen++ == 0 && Settings.DebugLog.Value)
@@ -530,7 +532,6 @@ internal sealed partial class FlowCore
         UpdateSlams(Time.time);                               // bodies hitting the ground hard burst blood
         Lap(Sec.Mop);
         UpdateCavities(Time.deltaTime);
-        UpdateBasins(Time.deltaTime);
         Lap(Sec.Cavities);
         UpdateMouthBlood(Time.deltaTime, Time.time);          // coughing / vomiting blood
         ClearDeposits();
@@ -538,6 +539,9 @@ internal sealed partial class FlowCore
 
         BakeStep();
         Lap(Sec.Bake);
+        if ((drawLayerTimer += Time.unscaledDeltaTime) > 1f) { drawLayerTimer = 0f; UpdateDrawLayer(); }
+        UpdateSettledWake();
+        UpdateCapture();
         Simulate();
         Lap(Sec.Sim);
         UpdateDrops(fx);
@@ -552,7 +556,8 @@ internal sealed partial class FlowCore
             logTimer = 0;
             int readyCount = 0, total = 0;
             foreach (var t in slots) if (t != null) { total++; if (t.Ready) readyCount++; }
-            Plugin.L.LogInfo($"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (full atlas: wet tiles frozen into stains {tilesFrozenWet}, new tiles refused {tilesRefused}; wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, explosion splashes {blastSplashesSinceLog}, splash fingers {splashFingersSinceLog}, hardest splash {splashMostK:0.#}, drops landing hard {fallSplashesSinceLog},ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {BasinStatus()}, {SlamStatus()}, {MopStatus()}, {PortalStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}");
+            lastStatusLine = $"Sanguine: deposits seen {depositsSeen} (on walls {wallDepositsSeen}: from pools {GameHooks.FromPools}, from effects {GameHooks.FromEffects}; effects calls on floors {GameHooks.EffectsOnFloors}; hanging drops {GameHooks.Hangs}, on walls {GameHooks.HangsOnWalls}), tiles {readyCount}/{total} ready (full atlas: wet tiles frozen into stains {tilesFrozenWet}, new tiles refused {tilesRefused}; wall tiles {wallTiles.Count} on {planes.Count} walls, {bareWall.Count} spots with no wall), baking {bakeQueue.Count}, splats waiting {splatA.Count}, sim steps {stepsSinceLog}, deepest {maxDepthSeen * 1000f:0.###} mm, deepest drawn (smoothed) {maxShownSeen * 1000f:0.###} mm, droplets followed {flightsSinceLog} (in flight {flights.Count}, slow drips not followed {dripsNotFollowed}), wall hits by droplets {wallHitsSinceLog}, spills over edges {spillsSinceLog} (down a face {faceSpillsSinceLog}), drips off walls and ledges {dripsSinceLog} ({drippedMlSinceLog:0.##} ml), game pool-overflow drips stopped {overflowDropsStopped}, bullet splashes {bulletSplashesSinceLog}, explosion splashes {blastSplashesSinceLog}, splash fingers {splashFingersSinceLog}, hardest splash {splashMostK:0.#}, drops landing hard {fallSplashesSinceLog},ceiling tiles {CeilingTiles()}, ceiling drips {ceilingDripsSinceLog}, wall smears {wallSmearsSinceLog} (body parts touching walls {wallContactsSinceLog}, of them ceilings {ceilingContactsSinceLog}, bloody parts {BloodyLimbs()}),game footprints replaced {GamePrintsStopped}, footprints {printsSinceLog} (player {(player != null ? "found" : "not found")}, blood on feet {footLoad[0]:0.##}/{footLoad[1]:0.##}), most objects pushing blood at once {pushersSinceLog} ({PushStatus()}), splashes {splashesSinceLog}, smear lines {smearDropsSinceLog}, flying droplets launched {Droplets.Launched}{(coverage == null ? " (no wetness map)" : "")}, lung-wounded bodies {frothSources.Count}, frothy drops {frothDropsSinceLog}, bodies {bodies.Count}, {MouthStatus()}, {OxStatus()}, {WoundStatus()}, {SlamStatus()}, {MopStatus()}, {PortalStatus()}, {LumiStatus()} (blood cleared keeping tiles {clearedKeepingTiles}x, {SettledStatus()}, {GhostStatus()}), {AllBloodStatus()}, {DropsStatus()}, {PerfStatus()}, {CpuStatus()}";
+            Plugin.L.LogInfo(lastStatusLine);
             ResetAllBloodCounters();
             maxDepthSeen = maxShownSeen = 0f;
             tilesFrozenWet = tilesRefused = 0;
@@ -723,14 +728,16 @@ internal sealed partial class FlowCore
         list.Add(t);
         bakeQueue.Add(t);
         clearOps.Add(idx);
-        GhostRevive(t);
+        bool revived = SettledRevive(t);                      // (0.6.4) a settled tile here comes back whole
+        if (!revived) GhostRevive(t);
         ResetDrains(idx);
         for (int d = 0; d < 4; d++)
         {
-            var nb = FindNear(ix + Dx[d], iz + Dz[d], baseY, 0.9f);
+            var nb = FindNear(ix + Dx[d], iz + Dz[d], t.BaseY, 0.9f);
             if (nb != null && nb.Nb[d ^ 1] == null) { t.Nb[d] = nb; nb.Nb[d ^ 1] = t; }
         }
         nbrDirty = true;
+        if (revived) { bakeQueue.Remove(t); FinishBake(t); }  // its scan was kept: ready at once
         return t;
     }
 
@@ -778,7 +785,9 @@ internal sealed partial class FlowCore
 
     private void Release(Tile t)
     {
-        MakeGhost(t);                                         // luminol keeps its trace (FlowCore.Ghosts.cs)
+        // (0.6.4) kept whole in the settled store (FlowCore.Settled.cs), else a ghost stain that
+        // luminol still finds (FlowCore.Ghosts.cs)
+        if (!TrySettle(t)) MakeGhost(t);
         if (t.IsWall)
         {
             if (t.Plane != null && wallTiles.TryGetValue((t.Plane.Id, t.Ix, t.Iz), out var w) && w == t)
@@ -819,10 +828,10 @@ internal sealed partial class FlowCore
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
-        ClearBasins();
         slamLandings.Clear();
         ClearLuminol();
         ClearPortals();
+        ClearSettled();
         ClearGhosts();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         bakeQueue.Clear();
@@ -861,9 +870,9 @@ internal sealed partial class FlowCore
         ceilingDrips.Clear();
         if (hangFor != null) Array.Clear(hangFor, 0, hangFor.Length);
         ClearPrints();
+        SettledOnClearBlood();                                // settled tiles: unstained ghosts (luminol still finds them)
         ClearGhostStains();                                   // (luminol still finds them)
         ClearPortals();
-        ClearBasins();
         slamLandings.Clear();
         if (drainSeen != null) { Array.Clear(drainSeen, 0, drainSeen.Length); Array.Clear(drainPending, 0, drainPending.Length); }
         splatA.Clear();
@@ -1087,10 +1096,9 @@ internal sealed partial class FlowCore
     }
 
     // `sigma`: the landing radius (m) when it is known (the game's own splat size); 0 = from ml
-    private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f, bool basinOk = true)
+    private void Route(Vector3 p, float ml, float froth = 0f, float sigma = 0f)
     {
         if (PortalTake(p, ml)) return;                         // onto an open portal: it goes through (FlowCore.Portals.cs)
-        if (basinOk && BasinTake(p, ml)) return;               // into a tub or sink: it fills (FlowCore.Basins.cs)
         var t = FindTile(p) ?? CreateTile(Cell(p.x), Cell(p.z), p.y);
         if (t == null) return;
         t.LastWet = Time.time;
@@ -1446,7 +1454,44 @@ internal sealed partial class FlowCore
         }
     }
 
+    // (0.6.4) Sanguine's renderers go on the layer of the surfaces blood lands on: a light only lights
+    // (and shadows) the layers in its culling mask, and the game's sun skipped the Default layer the
+    // tiles were on, so blood got no sun and no shadow (the player's shadow on it came only from the
+    // floor's brightness read under it, so its thin parts, a cat's ears, were lost)
+    private static readonly int[] floorLayerSeen = new int[32];
+    private int drawLayer = -1;
+    private float drawLayerTimer;
+
+    private void UpdateDrawLayer()
+    {
+        int best = -1, most = 0;
+        for (int i = 0; i < 32; i++) if (floorLayerSeen[i] > most) { most = floorLayerSeen[i]; best = i; }
+        if (best < 0 || best == drawLayer) return;
+        drawLayer = best;
+        foreach (var t in slots) if (t?.View != null) t.View.Go.layer = best;
+        try { if (dropGo != null) dropGo.layer = best; } catch { }
+        if (Settings.DebugLog.Value)
+            Plugin.L.LogInfo($"Sanguine: blood drawn on layer {best} '{LayerMask.LayerToName(best)}' (where blood lands most, {most} times), so the level's lights and shadows reach it");
+    }
+
     private void ShowTile(Tile t)
+    {
+        TileView view = TakeView();
+        view.SettledSlot = -1;
+        // a wall tile stands in its wall's plane: local x along the wall, y out of it, z up it
+        if (drawLayer >= 0) view.Go.layer = drawLayer;
+        view.Go.transform.position = t.IsWall ? t.Origin : new Vector3(t.X0, t.BaseY, t.Z0);
+        view.Go.transform.rotation = t.IsWall ? BasisRotation(t.U, t.N, t.V) : NoRotation();
+        int tx = t.Index % T, tz = t.Index / T;
+        view.Rect = new Vector4(tx * R * invA, tz * R * invA, R * invA, R * invA);
+        view.Info = new Vector4(t.IsWall ? 1f : 0f, t.IsCeiling ? 1f : 0f, 0, 0);
+        view.Lod = -1;
+        SetLod(view, LodFor(t, view, CameraPos()));
+        view.Go.SetActive(true);
+        t.View = view;
+    }
+
+    private TileView TakeView()
     {
         TileView view;
         if (viewPool.Count > 0) view = viewPool.Pop();
@@ -1467,16 +1512,7 @@ internal sealed partial class FlowCore
             mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
             view = new TileView { Go = go, Renderer = mr, Filter = mf };
         }
-        // a wall tile stands in its wall's plane: local x along the wall, y out of it, z up it
-        view.Go.transform.position = t.IsWall ? t.Origin : new Vector3(t.X0, t.BaseY, t.Z0);
-        view.Go.transform.rotation = t.IsWall ? BasisRotation(t.U, t.N, t.V) : NoRotation();
-        int tx = t.Index % T, tz = t.Index / T;
-        view.Rect = new Vector4(tx * R * invA, tz * R * invA, R * invA, R * invA);
-        view.Info = new Vector4(t.IsWall ? 1f : 0f, t.IsCeiling ? 1f : 0f, 0, 0);
-        view.Lod = -1;
-        SetLod(view, LodFor(t, view, CameraPos()));
-        view.Go.SetActive(true);
-        t.View = view;
+        return view;
     }
 
     // ---- mesh detail by distance ----
@@ -1523,6 +1559,7 @@ internal sealed partial class FlowCore
         mpb.Clear();
         mpb.SetVector(Id("_TileRect"), v.Rect);
         mpb.SetVector(Id("_TileInfo"), v.Info);
+        if (v.SettledSlot >= 0) SettledProperties(v);         // drawn from the settled store
         v.Renderer.SetPropertyBlock(mpb);
     }
 
@@ -1532,6 +1569,7 @@ internal sealed partial class FlowCore
         if (cam == null) return;
         foreach (var t in slots)
             if (t?.View != null) SetLod(t.View, LodFor(t, t.View, cam));
+        UpdateSettledLods(cam);
     }
 
     // =====================================================================
@@ -1571,10 +1609,17 @@ internal sealed partial class FlowCore
         if (ColorModLink.TryGetColor(bloodColor, out var picked)) bloodColor = picked;   // CARL Blood Colors
         Shader.SetGlobalVector(Id("_CFColor"), bloodColor);
         float refl = Math.Clamp(Settings.Reflections.Value, 0f, 1f);
-        Shader.SetGlobalVector(Id("_CFReflect"), new Vector4(refl, DepthTextureFor((refl > 0f && WetPoolInView()) || WoundPoolInView() || BasinInView()) ? 1f : 0f, 0, 0));
+        Shader.SetGlobalVector(Id("_CFReflect"), new Vector4(refl, DepthTextureFor((refl > 0f && WetPoolInView()) || WoundPoolInView()) ? 1f : 0f, 0, 0));
         // jelly barely ripples and keeps smooth, rounded outlines
-        Shader.SetGlobalVector(Id("_CFRipple"), new Vector4(Math.Clamp(Settings.Ripples.Value, 0f, 3f) * (1f - 0.8f * jelly),
-            Math.Clamp(Settings.EdgeDetail.Value, 0f, 2f) * (1f - 0.6f * jelly), 0, 0));
+        // (0.6.4: owner found jelly at 25 still too ripply / watery: drop ripples 0.05x at full jelly,
+        // and the shader also stills the broad undulation and flattens what ripples are left)
+        // (then: ripples a bit lower at every thickness: x 0.7, the broad undulation 0.025 -> 0.017)
+        Shader.SetGlobalVector(Id("_CFRipple"), new Vector4(Math.Clamp(Settings.Ripples.Value, 0f, 3f) * 0.7f * (1f - 0.95f * jelly),
+            Math.Clamp(Settings.EdgeDetail.Value, 0f, 2f) * (1f - 0.6f * jelly), jelly, 0));
+        // how brightly the room lights the blood (CarlFlowRoom.cginc): x = strength, y = floor
+        // brightness that reads as full light, z/w = darkest/brightest
+        Shader.SetGlobalVector(Id("_CFRoom"), new Vector4(Math.Clamp(Settings.RoomLight.Value, 0f, 1f),
+            Math.Clamp(Settings.RoomLightLevel.Value, 0.05f, 1f), 0.06f, 1.6f));
         Shader.SetGlobalFloat(Id("_CFGridStep"), 1f / gridQuads);
     }
 
@@ -1728,6 +1773,8 @@ internal sealed partial class FlowCore
                 DrawPass(rt, 3, idx);
         clearOps.Clear();
         RunGhostRestores();                                   // tiles made where a ghost lay take its trace back
+        RunSettledRestores();                                 // (0.6.4) settled tiles woken: all of their state back
+        DrySettled();                                         // and the ones still settled dry on the same clock
         foreach (var (bt, tex) in bedOps)
         {
             if (slots[bt.Index] != bt) continue;                       // released again since its scan

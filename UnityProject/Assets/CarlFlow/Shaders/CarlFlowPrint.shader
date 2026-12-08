@@ -11,6 +11,7 @@ Shader "Hidden/CarlFlow/Print"
         Cull Off
         Offset -3, -3
         Blend SrcAlpha OneMinusSrcAlpha
+        GrabPass { "_CFGrab" }   // (0.6.4) shared with the pools: how lit the floor is
 
         Pass
         {
@@ -20,6 +21,7 @@ Shader "Hidden/CarlFlow/Print"
             #pragma multi_compile_fog
             #pragma target 3.0
             #include "UnityCG.cginc"
+            #include "CarlFlowRoom.cginc"
 
             float4 _CFColor;     // blood colour (global, follows CARL Blood Colors)
             float4 _CFTint;      // x = brightness, w = opacity
@@ -31,6 +33,7 @@ Shader "Hidden/CarlFlow/Print"
                 float4 pos : SV_POSITION;
                 float2 p : TEXCOORD0;        // -1..1 across (x) and along (y, toes at +1)
                 UNITY_FOG_COORDS(1)
+                float3 wpos : TEXCOORD2;
             };
 
             v2f vert(appdata_base v)
@@ -38,6 +41,7 @@ Shader "Hidden/CarlFlow/Print"
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.p = v.texcoord.xy * 2.0 - 1.0;
+                o.wpos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
@@ -94,6 +98,7 @@ Shader "Hidden/CarlFlow/Print"
 
             fixed4 frag(v2f i) : SV_Target
             {
+                float room = RoomLight(i.wpos);               // (before the clips: derivatives)
                 float2 q = i.p;
                 float side = _PrintInfo.y >= 0 ? 1.0 : -1.0;
                 q.x *= side;                                  // right and left feet are mirror images
@@ -118,7 +123,7 @@ Shader "Hidden/CarlFlow/Print"
                 float rim = smoothstep(-0.09, -0.01, d);
                 float3 fresh = base * 1.12 * lerp(1.0, 0.88, saturate(age)) * lerp(1.0, 0.9, rim);
                 float3 dried = Browned(base, float3(0.75, 1.3, 1.0)) * lerp(1.0, 0.85, rim);
-                float3 col = lerp(fresh, dried, saturate(age * 1.5 - 0.3)) * _CFTint.x;
+                float3 col = lerp(fresh, dried, saturate(age * 1.5 - 0.3)) * _CFTint.x * room;
                 float alpha = shape * cover * saturate(_CFTint.w);
                 fixed4 c = fixed4(col, alpha);
                 UNITY_APPLY_FOG(i.fogCoord, c);

@@ -17,6 +17,7 @@ Shader "Hidden/CarlFlow/Mop"
         #pragma surface surf Mop vertex:vert noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap
         #pragma target 3.5
         #include "UnityPBSLighting.cginc"
+        #include "CarlFlowRoom.cginc"   // AirLight
 
         float4 _CFColor;    // blood colour, in the shader's colour space
         float4 _CFTint;     // x = brightness, y = shine
@@ -44,14 +45,16 @@ Shader "Hidden/CarlFlow/Mop"
             #if defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_LIGHT_FUNCTION_APPLY_INDIRECT)
             half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
             c.rgb += s.Albedo * (0.55 + 0.3 * amb) * (0.75 + 0.25 * n.z);
+            half air = AirLight(gi.indirect.diffuse, half3(0, 0, 0));   // (0.6.4) the level's probes
+            c.rgb *= air;
             if (dot(Lc, half3(0.3, 0.59, 0.11)) < 0.01)
             {
                 L = normalize(half3(0.6, 0.65, 0.45));
-                Lc = gi.indirect.diffuse * 1.2 + 0.1;
+                Lc = (gi.indirect.diffuse * 1.2 + 0.1) * air;
             }
             half nv = saturate(dot(n, viewDir));
             half F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
-            c.rgb += gi.indirect.specular * min(F * 0.6, 0.3) * s.Gloss;
+            c.rgb += gi.indirect.specular * min(F * 0.6, 0.3) * s.Gloss * air;
             #endif
             half nh = saturate(dot(n, normalize(L + viewDir)));
             c.rgb += Lc * pow(nh, 60.0) * 0.4 * s.Gloss;

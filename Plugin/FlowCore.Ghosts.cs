@@ -115,7 +115,10 @@ internal sealed partial class FlowCore
     }
 
     // called by Release while the tile's trace is still in traceRT
-    private void MakeGhost(Tile t)
+    private void MakeGhost(Tile t) => MakeGhost(t, traceRT, TileRect(t.Index), showRT, TileRect(t.Index), true);
+
+    // (0.6.4) also from the settled store (FlowCore.Settled.cs): its trace and drawn blood from there
+    private void MakeGhost(Tile t, Texture traceSrc, Vector4 traceRect, Texture showSrc, Vector4 showRect, bool stained)
     {
         if (!t.Ready || t.Bed == null || !GhostsReady()) return;
         try
@@ -128,11 +131,12 @@ internal sealed partial class FlowCore
 
             // its trace, into the ghost atlas
             var prev = RenderTexture.active;
-            Shader.SetGlobalTexture(Id("_CFSrc"), traceRT);
-            Shader.SetGlobalVector(Id("_CFSrcRect"), TileRect(t.Index));
+            Shader.SetGlobalTexture(Id("_CFSrc"), traceSrc);
+            Shader.SetGlobalVector(Id("_CFSrcRect"), traceRect);
             DrawQuads(ghostTraceRT, PassCopyRect, GhostRect(slot), UnitRect);
             // and the blood drawn there, kept on show as a dried stain
-            Shader.SetGlobalTexture(Id("_CFSrc"), showRT);
+            Shader.SetGlobalTexture(Id("_CFSrc"), showSrc);
+            Shader.SetGlobalVector(Id("_CFSrcRect"), showRect);
             DrawQuads(ghostTraceRT, PassStainOut, GhostRect(slot), UnitRect);
             RenderTexture.active = prev;
 
@@ -152,8 +156,8 @@ internal sealed partial class FlowCore
             g.Lo = new Vector3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), Math.Min(a.z, b.z)) - new Vector3(0.5f, 0.6f, 0.5f);
             g.Hi = new Vector3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z)) + new Vector3(0.5f, 0.6f, 0.5f);
             g.Shown = false;
-            g.Stained = true;
-            ApplyGhostLook(g);                                      // the stain shows always; the glow only near luminol
+            g.Stained = stained;
+            ApplyGhostLook(g);                                     // the stain shows always; the glow only near luminol
             ghosts.Add(g);
             ghostsMade++;
             ghostBoxDirty = true;

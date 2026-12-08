@@ -10,10 +10,34 @@ Shader "Hidden/CarlFlow/Stain"
         Offset -2, -2
         ZWrite Off
         Cull Off
+        GrabPass { "_CFGrab" }                 // (0.6.4) shared with the pools: how lit the floor is
 
         CGPROGRAM
-        #pragma surface surf Lambert vertex:vert alpha:fade noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap noshadow nofog
+        #pragma surface surf Stain vertex:vert alpha:fade noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap noshadow nofog
         #pragma target 3.5
+        #include "UnityPBSLighting.cginc"
+        #include "CarlFlowRoom.cginc"
+
+        // lit like the surface shader's stains (0.6.4): about the colour itself in a normally lit room,
+        // a little darker in dim ones. Plain Lambert left them to the ambient light alone (the game's
+        // rooms have little direct light), so a map's old stains went pitch black.
+        half4 LightingStain(SurfaceOutput s, half3 viewDir, UnityGI gi)
+        {
+            half4 c;
+            c.rgb = s.Albedo * 0.3 * gi.light.color * saturate(dot(s.Normal, gi.light.dir));
+            #if defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_LIGHT_FUNCTION_APPLY_INDIRECT)
+            half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
+            c.rgb += s.Albedo * (0.75 + 0.25 * amb);
+            c.rgb *= gRoomL;
+            #endif
+            c.a = s.Alpha;
+            return c;
+        }
+
+        inline void LightingStain_GI(SurfaceOutput s, UnityGIInput data, inout UnityGI gi)
+        {
+            gi = UnityGlobalIllumination(data, 1.0, s.Normal);
+        }
 
         sampler2D _CFGhostTrace;   // ghost atlas: r = luminol trace (mm), g = stain (mm)
         float4 _TileRect;          // xy = ghost atlas uv of this tile's corner, zw = its size
@@ -49,6 +73,7 @@ Shader "Hidden/CarlFlow/Stain"
 
         void surf(Input IN, inout SurfaceOutput o)
         {
+            gRoomL = RoomLight(IN.worldPos);        // (before the clips: derivatives)
             clip(IN.flag - 0.99);                   // a gap or a step under this triangle
             float2 hp = 0.5 * _CFGhostAtlas.xx;
             float2 uv = _TileRect.xy + clamp(IN.tuv * _TileRect.zw, hp, _TileRect.zw - hp);
