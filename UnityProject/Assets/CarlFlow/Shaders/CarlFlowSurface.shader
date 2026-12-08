@@ -144,7 +144,8 @@ Shader "Hidden/CarlFlow/Surface"
         // 0.5, so the mesh never stretches into sheets between two heights.
         struct Input { float2 tuv; float cliff; float3 worldPos; float3 viewDir; };
 
-        #define CLIFF_JUMP 0.015   // per mesh point (~1 cell): steeper than ~63 degrees
+        #define FLOOR_PULL 0.008   // m, floor blood moved towards the eye (depth only), see vert
+        #define CLIFF_JUMP 0.015  // per mesh point (~1 cell): steeper than ~63 degrees
         #define EDGE 1.0e-5        // smoothed depth at a pool's outline
         #define STAIN_EDGE 1.6e-5  // smoothed residue at a trail's outline (~40 % of a wetted cell)
         #define WET_DEPTH 3e-5     // below this smoothed depth it shades as residue, not liquid
@@ -500,6 +501,18 @@ Shader "Hidden/CarlFlow/Surface"
                 y = b + dsp + _Lift;
             }
             v.vertex.y = y - objY;
+            // (0.6.4) floors: pulled a few mm towards the eye along its line of sight (no change on
+            // screen, only in depth), so thin things lying on the floor that the bake can't see (the
+            // lab's dark spawn pads: no collider in the blood mask) don't hide thin blood from close
+            // up. Offset -2,-2 alone only won at grazing angles: looking down, it is ~0.
+            if (!wallT)
+            {
+                float3 wp = mul(unity_ObjectToWorld, float4(v.vertex.xyz, 1.0)).xyz;
+                float3 toEye = _WorldSpaceCameraPos - wp;
+                float dist = length(toEye);
+                wp += toEye / max(dist, 1e-4) * min(FLOOR_PULL, dist * 0.25);
+                v.vertex.xyz = mul(unity_WorldToObject, float4(wp, 1.0)).xyz;
+            }
 
             // compare the surface with the 8 neighbouring mesh points (inside this tile); a coarser
             // mesh (far tiles) spans more cells per step, so it may rise more before it is a cliff

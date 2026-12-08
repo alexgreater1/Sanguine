@@ -72,7 +72,15 @@ Shader "Hidden/CarlFlow/Drops"
             c.rgb = s.Albedo * 0.3 * Lc * saturate(dot(n, L));
             #if defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_LIGHT_FUNCTION_APPLY_INDIRECT)
             half amb = saturate(dot(gi.indirect.diffuse, half3(0.3, 0.59, 0.11)));
-            c.rgb += s.Albedo * (0.75 + 0.25 * amb);
+            // (0.6.4) shaded by the bead's own normal (it was one flat colour, brighter than the
+            // blood around it): lit towards the light (the sun, else from above), darker on the
+            // far side, and darker towards its outline, where the eye looks through more blood
+            bool sun = dot(Lc, half3(0.3, 0.59, 0.11)) >= 0.01;
+            half3 keyL = sun ? L : normalize(half3(0.25, 1.0, 0.15));
+            half wrap = saturate(dot(n, keyL) * 0.5 + 0.5);
+            half facing = saturate(dot(n, viewDir));
+            half shape = lerp(0.3, 1.0, wrap * wrap) * lerp(0.55, 1.0, facing);
+            c.rgb += s.Albedo * (0.75 + 0.25 * amb) * shape * 0.85;
             // (0.6.4) as lit as the spot it flies through: light probes + the sun past its shadow
             half air = AirLight(gi.indirect.diffuse, Lc);
             c.rgb *= air;

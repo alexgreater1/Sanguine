@@ -74,6 +74,15 @@ internal sealed partial class FlowCore
             var p = hit.point;
             sb.AppendLine($"crosshair: ({p.x:0.###}, {p.y:0.###}, {p.z:0.###}) normal ({hit.normal.x:0.##}, {hit.normal.y:0.##}, {hit.normal.z:0.##}), " +
                           $"{hit.distance:0.##} m away, on '{cn}' layer {cl} '{LayerMask.LayerToName(Math.Max(cl, 0))}'");
+            // what a ray on every layer (triggers too) hits first: things blood ignores that may still be drawn on the floor
+            if (Physics.Raycast(cam, fwd, out RaycastHit any, hit.distance + 0.05f, ~0, QueryTriggerInteraction.Collide) && any.distance < hit.distance - 0.0005f)
+            {
+                string an = "?"; int al = -1;
+                try { var go = any.collider.gameObject; an = go.name; al = go.layer; } catch { }
+                sb.AppendLine($"  first hit on any layer: '{an}' layer {al} '{LayerMask.LayerToName(Math.Max(al, 0))}' trigger {any.collider.isTrigger}, " +
+                              $"{(hit.distance - any.distance) * 1000f:0.#} mm before the blood's surface, at y {any.point.y:0.####}");
+            }
+            else sb.AppendLine("  nothing on other layers in front of it (a renderer with no collider can't be seen this way)");
             var t = TileContaining(p, out var st);
             if (t == null) sb.AppendLine("  no fluid patch there");
             else

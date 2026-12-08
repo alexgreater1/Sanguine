@@ -269,7 +269,10 @@ internal sealed partial class FlowCore
                 float dx = c.P.x - s0.P.x, dy = c.P.y - s0.P.y, dz = c.P.z - s0.P.z;
                 float l = MathF.Sqrt(dx * dx + dy * dy + dz * dz);
                 float sp = Math.Max(s0.Speed, c.Speed);
-                float reach = spurt ? Math.Max(0.1f, sp * 0.12f) : Math.Max(0.04f, sp * 0.06f);
+                // (0.6.4) a jet holds together only a few cm before it breaks into drops: 0.6.3 let a
+                // spurt bridge speed x 0.12 s (36 cm at 3 m/s), so arcs became long straight rods
+                // bent at each drop (player report). Farther drops stay drops.
+                float reach = spurt ? Math.Clamp(sp * 0.04f, 0.03f, 0.07f) : Math.Clamp(sp * 0.04f, 0.02f, 0.05f);
                 if (l < 1e-4f || l > reach || float.IsNaN(l)) continue;
                 // along their mean velocity, and how far off to the side of it
                 float ux = s0.V.x + c.V.x, uy = s0.V.y + c.V.y, uz = s0.V.z + c.V.z;
@@ -278,7 +281,7 @@ internal sealed partial class FlowCore
                 float along = (dx * ux + dy * uy + dz * uz) / lu;
                 if (along <= 0f) continue;                           // the older drop must be downstream
                 float side = MathF.Sqrt(Math.Max(0f, l * l - along * along));
-                if (side > 0.004f + 0.35f * along) continue;         // a neighbouring jet, not this one
+                if (side > 0.003f + 0.2f * along) continue;          // a neighbouring jet, not this one (0.35: sharp bends)
                 float cost = side + 0.25f * along;
                 if (cost < bestCost) { bestCost = cost; best = j; ex = dx; ey = dy; ez = dz; }
             }

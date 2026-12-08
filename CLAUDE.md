@@ -1,4 +1,4 @@
-# Sanguine – notes for working on the code
+# Sanguine â€“ notes for working on the code
 
 BepInEx 6 (IL2CPP) mod for Project C.A.R.L.: the game's blood as a GPU shallow-water fluid
 (floors, walls, edges, splashes, footprints). See README.md for what it does and its settings.
@@ -100,9 +100,9 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    Also check whether the game's own new blood visuals need hiding (`HideGamePools` only hides pool chunks).
 
 ## Roadmap (owner's order)
-1. Smears on walls (bodies sliding against / slumping down walls) – added in 0.2.0 (FlowCore.Smears.cs), works
-2. Ceiling blood (sticks, gathers into hanging drops, drips) – added in 0.3.0 (FlowCore.Ceilings.cs: ceilings are downward-facing wall tiles; beads drawn by Bead() in the surface shader), works
-3. Clot skin on old pools (tears when walked/dragged through) – 0.4.0/0.4.1 (sim pass 10 SKIN into skCur/skNext, must be RFloat: half floats stall the growth; drawn in the surface shader: dull, wrinkled, torn edges; setting ClotSkin), works
+1. Smears on walls (bodies sliding against / slumping down walls) â€“ added in 0.2.0 (FlowCore.Smears.cs), works
+2. Ceiling blood (sticks, gathers into hanging drops, drips) â€“ added in 0.3.0 (FlowCore.Ceilings.cs: ceilings are downward-facing wall tiles; beads drawn by Bead() in the surface shader), works
+3. Clot skin on old pools (tears when walked/dragged through) â€“ 0.4.0/0.4.1 (sim pass 10 SKIN into skCur/skNext, must be RFloat: half floats stall the growth; drawn in the surface shader: dull, wrinkled, torn edges; setting ClotSkin), works
 4. Pool tendrils (0.4.1): floor channels lower the edge hold (ChannelAt in the sim's FLUX), big gushes throw fingers (Spatter); setting PoolTendrils, works
 5. All blood is fluid + in-game menu (0.5.0, repo public from here): AllBloodFluid (on), Settings > Gore rows,
    blood styles, DryingSpeed (scales clot/oxidise/dry/evaporation), Thickness range 0.25..25, Gravity slider;
@@ -538,6 +538,20 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
 38. Step 6 (body blood seam): done in CARL Blood Colors, not here (1.6.0, setting [Look] WetSheen, on by default): its
    patched copy of the game's BloodSkinDeform / BloodSkin shaders changes four of the game's shading numbers (thick
    film darker, glint ~6x head-on, wet sheen x2 on fresh blood, old blood duller). Owner: works. The list is finished.
+39. Player report: on the lab's dark spawn pads, thin blood vanished when walked up to (captures: fine from 3 m at a
+   grazing angle, smears gone from 1.7 m looking down; only thick pool showed). The pads aren't in the bake (floor reads
+   flat at 0: no collider in the blood mask), so blood lay 0.8 mm (_Lift) over the floor, under the pad's top; Offset
+   -2,-2 only helps at grazing angles. Now floor vertices are pulled FLOOR_PULL (8 mm, <= dist/4) towards the eye along
+   the line of sight (depth only, same place on screen) in CarlFlowSurface's vert. Capture info.txt also names the first
+   hit of an all-layers ray ("first hit on any layer ..."). Owner: fixed. If blood shows over thin things it shouldn't
+   (limb edges lying in pools), lower FLOOR_PULL.
+40. Player report (screenshot): streams were long straight rods (~20-30 cm) bent at each drop. A spurt could bridge
+   speed x 0.12 s (36 cm at 3 m/s). Now a stream piece spans at most clamp(speed x 0.04, 3, 7) cm (spurts) /
+   clamp(speed x 0.04, 2, 5) cm (pouring drips), side tolerance 3 mm + 0.2 x along (was 4 mm + 0.35). Farther drops
+   stay separate beads. Owner: fixed.
+41. Owner (capture): drops looked flat, evenly bright red, brighter than the blood around them: the bead's normal only
+   reached the glint. CarlFlowDrops' LightingBlood: diffuse x shape x 0.85, shape = lerp(0.3, 1, wrap^2) x lerp(0.55,
+   1, n.v), wrap = n.L half-wrapped towards the sun (else a light from above). Owner: better.
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
