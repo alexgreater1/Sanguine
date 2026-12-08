@@ -534,7 +534,10 @@ A new game version (e.g. the gore overhaul after 0.10.36l) needs BepInEx to supp
    for ~20 s, then Puts: the game's clothes soak the bleeding first, BodyBlood.ClothTake987/988 etc.). Now a postfix
    on ClothTake987 + 988 (GameHooks.ClothTakePostfix, __result = ml taken): 60 % of it also fills a not-full hollow
    of the same body within reach (OnClothTake; the clothes keep theirs). Status "soaked into clothes and welled up N
-   (ml)". Owner: fixed. Step 5 done; step 6 (body blood seam) = the parked BloodSkinDeform idea under Next.
+   (ml)". Owner: fixed. Step 5 done.
+38. Step 6 (body blood seam): done in CARL Blood Colors, not here (1.6.0, setting [Look] WetSheen, on by default): its
+   patched copy of the game's BloodSkinDeform / BloodSkin shaders changes four of the game's shading numbers (thick
+   film darker, glint ~6x head-on, wet sheen x2 on fresh blood, old blood duller). Owner: works. The list is finished.
 Next (owner's order, when they're back):
 - Owner's idea: blood ON bodies drawn in Sanguine's look. The game simulates it itself in UV space per body:
   `SkinBlood` (BodyBlood.SkinPaint; static `all`, per body `texture`/`state`/`next` RTs, static `paint`/`overlay`/`sim`
