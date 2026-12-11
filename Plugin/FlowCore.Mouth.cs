@@ -21,6 +21,7 @@ internal sealed partial class FlowCore
         public RagdollBody Body;
         public int Id;
         public float Cough, Gut;                  // lungs/airway, stomach/upper gut (0..1)
+        public float WoundGut;                    // the gut wounds' share of Gut (Gut also takes SanguineApi.Vomit)
         public bool Alive, Awake;
         public float DeadAt = -1f;                // first seen dead (-1 = alive)
         public float NextCough, NextHeave, NextDribble;
@@ -83,10 +84,11 @@ internal sealed partial class FlowCore
             float cough = LungDamage(b);
             float gut = GutDamage(inj, out float stomachSev, out float bowelSev);
             int id = b.Id;
+            float forced = SanguineApi.Forced(id);                       // another mod asked him to vomit (CARL Liquids' poison)
             mouths.TryGetValue(id, out var ms);
             if (ms == null)
             {
-                if (cough <= 0f && gut <= 0f) continue;
+                if (cough <= 0f && gut <= 0f && forced <= 0f) continue;
                 var go = b.gameObject;
                 if (go == null || (playerLayer > 0 && go.layer == playerLayer)) continue;
                 ms = new MouthState
@@ -101,7 +103,8 @@ internal sealed partial class FlowCore
             }
             ms.Body = b;
             ms.Cough = Math.Max(ms.Cough, cough);                         // wounds don't heal
-            ms.Gut = Math.Max(ms.Gut, gut);
+            ms.WoundGut = Math.Max(ms.WoundGut, gut);                    // wounds don't heal; an asked-for vomit ends
+            ms.Gut = Math.Max(ms.WoundGut, forced);
             ms.SeenAt = now;
             bool alive = !b.Dead && inj.Rhythm != HeartRhythm.Asystole;
             if (!alive && ms.DeadAt < 0f) ms.DeadAt = now;
