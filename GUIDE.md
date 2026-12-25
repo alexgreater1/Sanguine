@@ -29,10 +29,10 @@ Click a picture to play the clip (12 to 33 seconds each, no sound).
 
 | | |
 |---|---|
-| [![A pool of blood spreading](docs/guide/clips/blood_spreading.jpg)](docs/guide/clips/blood_spreading.mp4)<br>Blood spreading and running down stairs | [![Mop and luminol](docs/guide/clips/mop_water_luminol.jpg)](docs/guide/clips/mop_water_luminol.mp4)<br>Mopping up, then finding it again with luminol |
-| [![Axe](docs/guide/clips/axe.jpg)](docs/guide/clips/axe.mp4)<br>An axe | [![Sledgehammer](docs/guide/clips/sledge.jpg)](docs/guide/clips/sledge.mp4)<br>A sledgehammer |
-| [![Shotgun, wall blood and intestines](docs/guide/clips/intestines_wall_blood.jpg)](docs/guide/clips/intestines_wall_blood.mp4)<br>Blood on walls, and intestines pulled out | [![Through a window](docs/guide/clips/glass.jpg)](docs/guide/clips/glass.mp4)<br>Through a window |
-| [![The surgeon](docs/guide/clips/surgery.jpg)](docs/guide/clips/surgery.mp4)<br>Working the surgeon robot by hand (Toe Tag) | [![The snow groomer](docs/guide/clips/groomer.jpg)](docs/guide/clips/groomer.mp4)<br>Driving the snow groomer (Slay Bells) |
+| [![A pool of blood spreading](docs/guide/clips/blood_spreading.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/blood_spreading.mp4)<br>Blood spreading and running down stairs | [![Mop and luminol](docs/guide/clips/mop_water_luminol.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/mop_water_luminol.mp4)<br>Mopping up, then finding it again with luminol |
+| [![Axe](docs/guide/clips/axe.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/axe.mp4)<br>An axe | [![Sledgehammer](docs/guide/clips/sledge.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/sledge.mp4)<br>A sledgehammer |
+| [![Shotgun, wall blood and intestines](docs/guide/clips/intestines_wall_blood.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/intestines_wall_blood.mp4)<br>Blood on walls, and intestines pulled out | [![Through a window](docs/guide/clips/glass.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/glass.mp4)<br>Through a window |
+| [![The surgeon](docs/guide/clips/surgery.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/surgery.mp4)<br>Working the surgeon robot by hand (Toe Tag) | [![The snow groomer](docs/guide/clips/groomer.jpg)](https://alexgreater1.github.io/Sanguine/docs/guide/clips/groomer.mp4)<br>Driving the snow groomer (Slay Bells) |
 
 ## Keys
 
