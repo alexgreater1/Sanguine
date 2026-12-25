@@ -6,6 +6,9 @@ using System.Text;
 using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -42,12 +45,14 @@ internal sealed partial class FlowCore
             var sb = new StringBuilder();
             sb.AppendLine($"Sanguine {Plugin.Version} capture {DateTime.Now:yyyy-MM-dd HH:mm:ss}, game time {Time.time:0.0} s, frame {Time.frameCount}");
             WriteCaptureInfo(sb);
+            try { var cc = viewCam != null ? viewCam : Camera.main; if (cc != null) sb.AppendLine().Append(OurMaps.LightReport((Vector3)cc.transform.position, 3.5f)); } catch (Exception e) { sb.AppendLine($"renderers' light: {e.Message}"); }
             File.WriteAllText(Path.Combine(capDir, "info.txt"), sb.ToString());
             try { File.Copy(Path.Combine(BepInEx.Paths.ConfigPath, "carlflow.bloodfluid.cfg"), Path.Combine(capDir, "carlflow.bloodfluid.cfg"), true); } catch { }
             StartViewCapture();
             capturesTaken++;
             Plugin.L.LogInfo($"Sanguine: capture saved to {capDir}");
             SanguineMenu.Note($"Sanguine: capture saved (BepInEx/Sanguine captures/{Path.GetFileName(capDir)})");
+            StartLagTest();
         }
         catch (Exception e)
         {
@@ -96,6 +101,8 @@ internal sealed partial class FlowCore
                 WriteCells(t, st, cx, cz);
             }
         }
+        WriteLooseInfo(sb);
+        GunCaptureInfo(sb);
         sb.AppendLine();
         sb.AppendLine("last status line (DebugLog):");
         sb.AppendLine(lastStatusLine.Length > 0 ? lastStatusLine : "(none yet: DebugLog is off or 5 s haven't passed)");

@@ -5,6 +5,9 @@ using ImpactLab;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -102,13 +105,14 @@ internal sealed partial class FlowCore
         public bool Matched, Logged;
         public GameObject View;
         public MeshRenderer Rend;
+        public readonly VisState Vis = new();                    // FlowCore.Seen.cs
         public Mesh Mesh;
         public Vector3[] Verts;
         public Vector2[] Wet;
         // (0.6.4) the mesh's il2cpp arrays, filled by one memory copy (CopyIn), and what it was last
         // built for: unchanged level and pose = no rebuild
-        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3> VertsIl;
-        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector2> WetIl;
+        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3> VertsIl;
+        public Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector2> WetIl;
         public float BuiltLevel = float.NaN;
         public Vector3 BuiltMouth;
         // (0.6.4) where the body part was when last posed: still = posed only every 0.1 s
@@ -143,12 +147,15 @@ internal sealed partial class FlowCore
     private void IndexBodies()
     {
         bodyById.Clear();
+        vesselOf.Clear();                                      // (124: body ids are reused)
         bodyParts.Clear();
         smearParts.Clear();
+        listedBodies.Clear();
         foreach (var b in bodies)
         {
             try
             {
+                listedBodies.Add(b.Pointer);
                 bodyById[b.Id] = b;
                 var parts = b.Parts;
                 if (parts == null) continue;
@@ -173,7 +180,7 @@ internal sealed partial class FlowCore
     internal static bool OnGameDrop(Vector3 position, Vector3 velocity, float volume, BloodDroplets.Kind kind, int source, int part)
     {
         var core = self;
-        if (core == null || core.woundsBroken || !Settings.CavityPooling.Value || volume <= 0f || core.hollows.Count == 0) return false;
+        if (core == null || core.woundsBroken || !Settings.Blood(Settings.CavityPooling) || volume <= 0f || core.hollows.Count == 0) return false;
         if (kind == BloodDroplets.Kind.Spray || kind == BloodDroplets.Kind.Puff) return false;   // impact spray, mist
         if (velocity.sqrMagnitude > 1.5f * 1.5f) return false;                                   // flung out: not seeping
         try { return core.KeepInWound(position, volume, source, part); }
@@ -243,7 +250,7 @@ internal sealed partial class FlowCore
     internal static bool OnBodyPut(BodyBlood blood, Vector3 p, float ml)
     {
         var core = self;
-        if (core == null || core.woundsBroken || !Settings.CavityPooling.Value || !(ml > 0f) || core.hollows.Count == 0) return false;
+        if (core == null || core.woundsBroken || !Settings.Blood(Settings.CavityPooling) || !(ml > 0f) || core.hollows.Count == 0) return false;
         try
         {
             // cheap test first: a hollow holding blood anywhere near
@@ -266,7 +273,7 @@ internal sealed partial class FlowCore
     internal static void OnClothTake(BodyBlood blood, Vector3 p, float ml)
     {
         var core = self;
-        if (core == null || core.woundsBroken || !Settings.CavityPooling.Value || core.hollows.Count == 0) return;
+        if (core == null || core.woundsBroken || !Settings.Blood(Settings.CavityPooling) || core.hollows.Count == 0) return;
         try
         {
             bool any = false;
@@ -351,10 +358,9 @@ internal sealed partial class FlowCore
             if (b == null || b.WasCollected) continue;
             var t = HumanoidTissue.Of(b);
             if (t == null) continue;
-            var list = t.Craters;
-            if (list == null) continue;
-            var items = list._items;
-            int n = Math.Min(list.Count, items != null ? items.Length : 0);
+            var items = GameWounds.Of(t);
+            if (!items.There) continue;
+            int n = items.Count;
             for (int i = 0; i < n; i++) NoteCrater(b, t, items[i]);
         }
         for (int i = wounds.Count - 1; i >= 0; i--)
@@ -362,7 +368,7 @@ internal sealed partial class FlowCore
         GroupWounds();
     }
 
-    private void NoteCrater(RagdollBody b, HumanoidTissue t, HumanoidTissue.Crater c)
+    private void NoteCrater(RagdollBody b, HumanoidTissue t, GameWound c)
     {
         float r = c.Radius;
         if (!(r >= MinCraterRadius && r < 0.4f)) return;
@@ -402,7 +408,20 @@ internal sealed partial class FlowCore
 
     // the body part carrying a crater: the HitZone whose Index is the crater's Part (else the
     // Part-th of the body's parts), checked by carrying the crater onto it
-    private HitZone ZoneFor(RagdollBody b, HumanoidTissue.Crater c)
+    private HitZone ZoneFor(RagdollBody b, GameWound c)
+    {
+        // (182: the same few parts are asked for over and over while his wounds are gone through)
+        int f = Time.frameCount;
+        if (f != zoneKnownAt) { zoneKnownAt = f; zoneKnown.Clear(); }
+        var key = (b.Pointer, c.Part);
+        if (zoneKnown.TryGetValue(key, out var z0)) return z0;
+        var z1 = ZoneOf(b, c);
+        if (z1 != null) zoneKnown[key] = z1;
+        return z1;
+    }
+    private int zoneKnownAt = -1;
+    private readonly Dictionary<(IntPtr, int), HitZone> zoneKnown = new();
+    private HitZone ZoneOf(RagdollBody b, GameWound c)
     {
         var parts = b.Parts;
         if (parts == null) return null;
@@ -438,7 +457,7 @@ internal sealed partial class FlowCore
 
     private static bool IsFiniteV(Vector3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
 
-    private void LogCrater(Wound w, HumanoidTissue.Crater c)
+    private void LogCrater(Wound w, GameWound c)
     {
         woundsLogged++;
         float drawn = -1f;
@@ -874,7 +893,7 @@ internal sealed partial class FlowCore
 
     private void UpdateCavities(float dt)
     {
-        if (woundsBroken || !Settings.CavityPooling.Value)
+        if (woundsBroken || !Settings.Blood(Settings.CavityPooling))
         {
             if (wounds.Count > 0 || hollows.Count > 0) ClearWounds();
             return;
@@ -956,11 +975,14 @@ internal sealed partial class FlowCore
     private bool WoundPoolInView()
     {
         if (Time.unscaledTime - woundSeenAt < 3f) return true;
+        bool known = CameraPos(out Vector3 eye);
         foreach (var h in hollows)
         {
             if (h.Rend == null || h.View == null || !h.View.activeSelf) continue;
+            if (known && (h.View.transform.position - eye).sqrMagnitude > MirrorNear * MirrorNear) continue;
             bool seen;
-            try { seen = h.Rend.isVisible; }
+            if (visWorking) seen = SeenLately(h.Vis);
+            else try { seen = h.Rend.isVisible; }
             catch { seen = true; }
             if (!seen) continue;
             woundSeenAt = Time.unscaledTime;
@@ -1074,6 +1096,7 @@ internal sealed partial class FlowCore
     {
         if (blobMat == null) return;                       // shader missing: hollows still fill and spill
         if (!h.Holds || h.Cap <= 0f || h.ShownFill < 0.2f) { HideHollow(h); return; }
+        if (opens.Count > 0 && FillsWound(h)) { HideHollow(h); return; }      // (our own hole is there: it stands in that, FlowCore.Open.cs)
         float level = LevelFor(h, h.ShownFill);
         if (level <= h.Floor + 0.0005f) { HideHollow(h); return; }
         h.Level = level;
@@ -1161,15 +1184,15 @@ internal sealed partial class FlowCore
                 tri[q++] = a; tri[q++] = c; tri[q++] = b;
                 tri[q++] = b; tri[q++] = c; tri[q++] = d;
             }
-        h.VertsIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(G * G);
-        h.WetIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector2>(G * G);
+        h.VertsIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>(G * G);
+        h.WetIl = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector2>(G * G);
         RawArraysOk(h.VertsIl);
         h.BuiltLevel = float.NaN;
         var m = new Mesh { hideFlags = HideFlags.HideAndDontSave };
         m.vertices = h.VertsIl;
         m.uv = h.WetIl;
-        m.normals = nrm;
-        m.tangents = tan;
+        m.normals = nrm.Il();
+        m.tangents = tan.Il();
         m.triangles = tri;
         m.bounds = new Bounds(Vector3.zero, Vector3.one);
         h.Mesh = m;
@@ -1203,7 +1226,7 @@ internal sealed partial class FlowCore
                 rim = h.Rim - h.Floor;
             }
         }
-        string state = woundsBroken ? "broken" : Settings.CavityPooling.Value ? "on" : "off";
+        string state = woundsBroken ? "broken" : Settings.Blood(Settings.CavityPooling) ? "on" : "off";
         return $"wound pools {state}: craters {wounds.Count} (new {openingsSinceLog}), hollows {hollows.Count} (facing up {up}, holding blood {holding}, " +
                $"fullest {fullest:0.#}/{fullCap:0.#} ml, {level * 100f:0.0} of {rim * 100f:0.0} cm deep), drips from bodies with hollows facing up {dripsNearUpSinceLog} " +
                $"(started in one {dripsInSinceLog}, elsewhere in its wound channel {dripsBelowSinceLog}, {dripsMovedSinceLog} of those welled up into it), " +

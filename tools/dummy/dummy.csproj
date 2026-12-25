@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- dummy <game> <out>: the game's Cpp2IL dummy assemblies (each method's RVA, each field's offset) for tools/dis, made with the Cpp2IL in the game's BepInEx\core. -->
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>disable</Nullable><Core>$(MSBuildThisFileDirectory)..\..\..\Project C.A.R.L. 0.10.148b Rogue Researcher Windows\Project C.A.R.L. 0.10.148b Classified Researcher Windows\BepInEx\core</Core></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Cpp2IL.Core"><HintPath>$(Core)\Cpp2IL.Core.dll</HintPath></Reference>
+    <Reference Include="LibCpp2IL"><HintPath>$(Core)\LibCpp2IL.dll</HintPath></Reference>
+    <Reference Include="AssetRipper.Primitives"><HintPath>$(Core)\AssetRipper.Primitives.dll</HintPath></Reference>
+    <Reference Include="AsmResolver"><HintPath>$(Core)\AsmResolver.dll</HintPath></Reference>
+    <Reference Include="AsmResolver.DotNet"><HintPath>$(Core)\AsmResolver.DotNet.dll</HintPath></Reference>
+    <Reference Include="AsmResolver.PE"><HintPath>$(Core)\AsmResolver.PE.dll</HintPath></Reference>
+    <Reference Include="AsmResolver.PE.File"><HintPath>$(Core)\AsmResolver.PE.File.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

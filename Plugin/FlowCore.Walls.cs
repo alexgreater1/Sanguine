@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -12,6 +15,10 @@ internal sealed class WallPlane
     public Vector3 N, U, V;     // out of the wall, along it (level), up it
     public bool Ceiling;        // faces down (a ceiling or the underside of something): blood hangs and drips
     public float C;             // the plane: every point p on it has dot(p, N) = C
+    public Transform Holder;    // (118) the face of a press's plate: the plane, its tiles and their views go up and down with it (FlowCore.PlateBlood.cs)
+    public Carrier Carry;       // (162) it lies on something that moves (the lift's car, a door): FlowCore.Carried.cs; how far that has gone along U and V
+    public float Su, Sv;
+    public float HolderY, Dy;   // .. its height when last moved; how far it has moved since the plane was made (beds are kept as it was then)
 }
 
 /// <summary>
@@ -31,7 +38,7 @@ internal sealed partial class FlowCore
 {
     private const float WallProbe = 0.06f;          // a wall cell's surface may stand up to this far off its plane
     private const float WallSplatScale = 0.6f;      // drops landing on a wall stay more compact than on a floor
-    private const int MaxPlanes = 96;
+    private const int MaxPlanes = 800;                       // (171: was 96: in the hospital's theatre the furniture used them all up and its walls took no blood)
     private const float MinDripMl = 0.015f;         // blood goes over an edge in pours of at least this much
 
     // The game's own (hidden) pools still overflow at edges and throw drips there. Sanguine's
@@ -58,7 +65,7 @@ internal sealed partial class FlowCore
     internal static bool IsPoolOverflowDrop(Vector3 p, Vector3 v, BloodDroplets.Kind kind)
     {
         var s = self;
-        if (s == null || !s.ready || failed || !Settings.HideGamePools.Value) return false;
+        if (s == null || !s.ready || failed || !Settings.Blood(Settings.HideGamePools)) return false;
         if (kind == BloodDroplets.Kind.Spray || kind == BloodDroplets.Kind.Puff) return false;
         if (v.x * v.x + v.y * v.y + v.z * v.z > 2.25f) return false;          // thrown, not dripping
         if (s.bodies.Count > 0 && s.partAt.Count == 0) return false;          // can't tell where bodies are
@@ -67,7 +74,7 @@ internal sealed partial class FlowCore
             float dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
             if (dx * dx + dy * dy + dz * dz < 0.25f) return false;            // from a wound
         }
-        var t = s.FindNear(s.Cell(p.x), s.Cell(p.z), p.y, 0.6f);
+        var t = s.FindNear(s.Cell(p.x), s.Cell(p.z), p.y, 0.6f, CarrierAt(p));
         if (t == null || !t.Ready || t.IsWall || s.WetAt(t, p) < 0.0002f) return false;
         overflowDropsStopped++;
         return true;
@@ -106,7 +113,7 @@ internal sealed partial class FlowCore
     internal static void TrackDrop(Vector3 pos, Vector3 vel, float ml, float sat = -1f)
     {
         if (failed || ml < TrackMinMl || float.IsNaN(ml) || launched.Count >= 512) return;
-        if (!Settings.WallBlood.Value) return;
+        if (!Settings.Blood(Settings.WallBlood)) return;
         // a slow drip falling straight down (a body's steady bleeding) can't reach a wall or a
         // ceiling: not followed (0.6.0: it was a ray every frame for every one of them)
         if (vel.x * vel.x + vel.z * vel.z < 0.09f && vel.y < 0.4f) { dripsNotFollowed++; return; }
@@ -120,6 +127,9 @@ internal sealed partial class FlowCore
         int layer = c.gameObject.layer;
         int body = BloodDroplets.BodyLayer, player = BloodDroplets.PlayerLayer;
         if ((body > 0 && layer == body) || (player > 0 && layer == player)) return false;
+        if (CarrierOf(c) != null) return true;                  // (162) the lift's car and doors: its blood goes along with it
+        if (IsSiteLoose(c)) return false;                       // (148) nor the building site's
+        if (IsFactoryLoose(c)) return false;                    // (146) the steel works' moving machines: never a wall for blood
         return c.attachedRigidbody == null;
     }
 
@@ -165,7 +175,23 @@ internal sealed partial class FlowCore
                 // into an open portal: the game takes its droplet through itself
                 if (PortalAt(hit.point) != null) { portalFlightsStoppedSinceLog++; n = new Vector3(0f, 1f, 0f); }
                 bool ceilingHit = n.y <= -0.4f;
-                if (n.y < 0.5f && (!ceilingHit || Settings.CeilingBlood.Value) && WallSurfaceOk(hit.collider))
+                // (118) the face of a press's plate: onto its own moving ceiling
+                WallPlane plate = ceilingHit && Settings.Blood(Settings.CeilingBlood) ? PlateHit(hit) : null;
+                if (plate != null)
+                {
+                    depositsSeen++;
+                    splatOx = f.Ox;
+                    SpatterWall(hit.point, n, f.Ml, new Vector3(f.V.x, vy, f.V.z), f.Froth, plate);
+                    splatOx = 0f;
+                    plateHitsSinceLog++;
+                }
+                else if (IsCarcass(hit.collider))
+                {
+                    depositsSeen++;
+                    CarcassSplat(hit.collider, hit.point, n, f.Ml, new Vector3(f.V.x, vy, f.V.z), Time.time);   // (140) stuck on it, going with it
+                }
+                else if (SiteDeposit(hit.point, n, hit.collider, f.Ml)) depositsSeen++;      // (149) the building site's blocks, bars, drum: going with them
+                else if (n.y < 0.5f && (!ceilingHit || Settings.Blood(Settings.CeilingBlood)) && WallSurfaceOk(hit.collider))
                 {
                     depositsSeen++;
                     wallDepositsSeen++;
@@ -272,9 +298,10 @@ internal sealed partial class FlowCore
         float c = Dot(p, n);
         WallPlane best = null;
         float bestD = 0.03f;
+        var on = CarrierAt(p, true);
         foreach (var pl in planes)
         {
-            if (Dot(pl.N, n) < 0.985f) continue;
+            if (pl.Holder != null || pl.Carry != on || Dot(pl.N, n) < 0.985f) continue;      // (118: not a press's plate)
             float d = MathF.Abs(c - pl.C);
             if (d < bestD) { bestD = d; best = pl; }
         }
@@ -296,7 +323,8 @@ internal sealed partial class FlowCore
         var v = upAlong > 0.01f
             ? Unit(new Vector3(-n.x * n.y, upAlong, -n.z * n.y))
             : Unit(new Vector3(-n.x * n.z, -n.y * n.z, 1f - n.z * n.z));
-        var plane = new WallPlane { Id = nextPlaneId++, N = n, U = Cross(n, v), V = v, C = c, Ceiling = ceiling };
+        var plane = new WallPlane { Id = nextPlaneId++, N = n, U = Cross(n, v), V = v, C = c, Ceiling = ceiling, Carry = on };
+        if (on != null) { plane.Su = Dot(on.Moved, plane.U); plane.Sv = Dot(on.Moved, plane.V); }
         planes.Add(plane);
         return plane;
     }
@@ -307,17 +335,22 @@ internal sealed partial class FlowCore
     // carries on along it a little: its splat is stretched along its path (longer the faster
     // and more glancing the hit), with its satellite specks thrown on ahead, like real spatter.
     // `froth`: how foamy it is (lung and airway wounds), 0..1.
-    private void SpatterWall(Vector3 p, Vector3 n, float ml, Vector3 vel = default, float froth = 0f)
+    private void SpatterWall(Vector3 p, Vector3 n, float ml, Vector3 vel = default, float froth = 0f, WallPlane onto = null)
     {
-        var pl = PlaneFor(p, n);
+        if (!Settings.BloodOn) return;
+        var pl = onto ?? PlaneFor(p, n);
         if (pl == null) return;
         float vary = Math.Clamp(Settings.SplatterVariation.Value, 0f, 2f);
+        // (165) a fine drop is a mark of its own, smaller than the fluid's cells and drawn out the way it was going (FlowCore.Specks.cs)
+        bool fine = SpecksOn(pl, p);
+        if (fine && ml < SpeckMl && ml > 0f) { LaySpeck(pl, p, ml, Dot(vel, pl.U), Dot(vel, pl.V), Dot(vel, pl.N)); return; }
         if (vary <= 0f || ml < 0.01f) { RouteWall(pl, p, ml, froth); return; }     // fine mist: no satellites
 
         float s = 0.9f * vary;
         float total = ml * Math.Clamp(MathF.Exp(Gauss() * s - 0.5f * s * s), 0.06f, 3.5f);
         float mainShare = Math.Clamp(1f - vary * (0.15f + 0.4f * (float)rng.NextDouble()), 0.3f, 1f);
-        float mainMl = total * mainShare;
+        int specks = fine ? Math.Clamp((int)((2f + rng.NextDouble() * (3f + 9f * MathF.Sqrt(total)) * vary) * WallSpray), 1, 24) : 0;
+        float mainMl = fine ? total - Math.Min(total * (1f - mainShare), 0.06f * specks) : total * mainShare;
         float mainSigma = (Settings.SplatRadius.Value + Settings.SplatRadiusPerSqrtMl.Value * MathF.Sqrt(mainMl)) * WallSplatScale;
 
         // the hit's motion along the wall
@@ -345,6 +378,7 @@ internal sealed partial class FlowCore
 
         float rest = total - mainMl;
         if (rest <= 0f) return;
+        if (fine) { ThrowSpecks(pl, p, rest, specks, throwDir, spread < 1f, mainSigma); return; }
         int k = Math.Clamp(1 + (int)(rng.NextDouble() * (3.0 + 4.0 * Math.Sqrt(total)) * vary), 1, 10);
         Span<float> w = stackalloc float[10];
         float wsum = 0f;
@@ -361,8 +395,11 @@ internal sealed partial class FlowCore
 
     private void RouteWall(WallPlane pl, Vector3 p, float ml, float froth = 0f)
     {
+        if (!Settings.BloodOn) return;
         if (PortalTake(p, ml)) return;                         // onto an open portal: it goes through
-        var t = WallTileAt(pl, Cell(Dot(p, pl.U)), Cell(Dot(p, pl.V)));
+        // (157) as on floors (Route): no patch of its own for a fine speck while a pile of them waits to be scanned
+        if (ml < 0.35f && bakesWaiting > 30 && !wallTiles.ContainsKey((pl.Id, PU(pl, p), PV(pl, p)))) { specksSkipped++; return; }
+        var t = WallTileAt(pl, PU(pl, p), PV(pl, p));
         if (t == null)
         {
             // no wall surface here after all (or no room for another tile): it falls to the floor
@@ -383,8 +420,9 @@ internal sealed partial class FlowCore
     // A narrow streak of blood on a wall from a down to b (blood poured over an edge).
     private void RouteWallStreak(WallPlane pl, Vector3 a, Vector3 b, float ml, float sigmaWanted = 0f, float froth = 0f)
     {
+        if (!Settings.BloodOn) return;
         if (PortalTake(new Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f), ml)) return;
-        var t = WallTileAt(pl, Cell(Dot(a, pl.U)), Cell(Dot(a, pl.V)));
+        var t = WallTileAt(pl, PU(pl, a), PV(pl, a));
         if (t == null) { RouteWall(pl, a, ml, froth); return; }
         t.LastWet = Time.time;
         if (!t.Ready)
@@ -414,8 +452,30 @@ internal sealed partial class FlowCore
         {
             if (dist[d] > reach) continue;
             var nb = d == 2 ? WallNeighbour(t, 2) : SpawnNeighbour(t, d);
-            if (nb != null) SplatOnto(nb, a, sigma / cell, amp, froth, b);
+            if (nb != null) { nb.LastUsed = t.LastWet; SplatOnto(nb, a, sigma / cell, amp, froth, b); }
         }
+    }
+
+    // A dry wipe mark on a wall from a to b (no liquid, so it can't run): `peak` m of dried blood in its middle.
+    // Only on tiles already live; the first touch of a wall has made them.
+    private void WallStainLine(WallPlane pl, Vector3 a, Vector3 b, float peak, float sigma)
+    {
+        var t = WallTileAt(pl, PU(pl, a), PV(pl, a));
+        if (t == null || !t.Ready || peak <= 0f) return;
+        void On(Tile n)
+        {
+            if (n == null || !n.Ready || splatA.Count >= MaxSplats) return;
+            int tx = n.Index % T, tz = n.Index / T;
+            splatA.Add(new Vector4(tx * R + n.LocalU(a) / cell, tz * R + n.LocalV(a) / cell, sigma / cell, peak));
+            splatB.Add(new Vector4(n.Index, 2000.5f, tx * R + n.LocalU(b) / cell, tz * R + n.LocalV(b) / cell));
+            n.LastFed = Time.time;
+        }
+        On(t);
+        float reach = 3f * sigma, ua = t.LocalU(a), ub = t.LocalU(b), va = t.LocalV(a), vb = t.LocalV(b);
+        if (Math.Min(ua, ub) < reach) On(SpawnNeighbour(t, 0));
+        if (S - Math.Max(ua, ub) < reach) On(SpawnNeighbour(t, 1));
+        if (Math.Min(va, vb) < reach) On(WallNeighbour(t, 2));
+        if (S - Math.Max(va, vb) < reach) On(SpawnNeighbour(t, 3));
     }
 
     // A smear on a wall or ceiling from a to b, `width` across (0.6.3). An even band read as
@@ -446,18 +506,19 @@ internal sealed partial class FlowCore
         Vector3 At(float f, float o) => new(a.x + ab.x * f + across.x * o, a.y + ab.y * f + across.y * o, a.z + ab.z * f + across.z * o);
 
         int n = Math.Clamp(2 + (int)(width / 0.025f), 3, 7);
-        float streakMl = ml * 0.6f, beadMl = ml - streakMl;
+        // (0.6.4) was 0.6, with much lighter light streaks and wide gaps at the ends: thin and broken up
+        float streakMl = ml * 0.78f, beadMl = ml - streakMl;
         Span<float> w = stackalloc float[7];
         float sum = 0f;
-        for (int i = 0; i < n; i++) { float r = (float)rng.NextDouble(); w[i] = 0.15f + 1.8f * r * r; sum += w[i]; }
+        for (int i = 0; i < n; i++) { float r = (float)rng.NextDouble(); w[i] = 0.5f + 1.2f * r * r; sum += w[i]; }
         float lane = width * 0.9f / n;
         for (int i = 0; i < n; i++)
         {
             float o = ((i + 0.5f) / n - 0.5f) * width * 0.9f + Rnd() * lane * 0.3f;
-            float f0 = (float)rng.NextDouble() * 0.25f, f1 = 1f - (float)rng.NextDouble() * 0.35f;
+            float f0 = (float)rng.NextDouble() * 0.1f, f1 = 1f - (float)rng.NextDouble() * 0.15f;
             if (f1 - f0 < 0.2f) f1 = Math.Min(1f, f0 + 0.2f);
             // heavier streaks are narrower ridges (deep enough to run), light ones a wide thin film
-            float sigma = Math.Clamp(lane * (w[i] > 1f ? 0.35f : 0.6f), cell * 0.45f, 0.012f);
+            float sigma = Math.Clamp(lane * (w[i] > 1.1f ? 0.42f : 0.62f), cell * 0.5f, 0.02f);
             float share = streakMl * w[i] / sum;
             // three pieces, each wandering off the last, holding less blood along the stroke
             float oPrev = o, fPrev = f0;
@@ -465,17 +526,29 @@ internal sealed partial class FlowCore
             {
                 float fNext = f0 + (f1 - f0) * (s + 1) / 3f;
                 float oNext = o + Rnd() * lane * 0.35f;
-                RouteWallStreak(pl, At(fPrev, oPrev), At(fNext, oNext), share * (s == 0 ? 0.45f : s == 1 ? 0.33f : 0.22f), sigma);
+                RouteWallStreak(pl, At(fPrev, oPrev), At(fNext, oNext), share * (s == 0 ? 0.39f : s == 1 ? 0.33f : 0.28f), sigma);
                 oPrev = oNext; fPrev = fNext;
             }
         }
-        // beads: blood pushed ahead of the stroke gathers at its end, a few more along it
-        int beads = 2 + (int)Math.Min(3f, len / 0.15f);
+        // where the blood gathers (most at the stroke's end). Walls: one or two places, as the start of a run,
+        // enough to go on down (0.6.4: up to five round drops, most too small to: they stayed on the film as
+        // beads). Ceilings: drops, to hang.
+        int beads = pl.Ceiling ? 2 + (int)Math.Min(3f, len / 0.15f) : beadMl > 0.5f ? 2 : 1;
         for (int i = 0; i < beads; i++)
         {
             float f = i == 0 ? 0.92f + 0.08f * (float)rng.NextDouble() : 0.15f + 0.8f * (float)rng.NextDouble();
-            RouteWall(pl, At(f, Rnd() * width * 0.4f), beadMl * (i == 0 ? 0.4f : 0.6f / (beads - 1)));
+            float bit = beads == 1 ? beadMl : beadMl * (i == 0 ? 0.4f : 0.6f / (beads - 1));
+            GatherAt(pl, At(f, Rnd() * width * 0.4f), bit);
         }
+    }
+
+    // Blood gathering in one place of a smear: on a ceiling a drop, on a wall the first few cm of a run
+    private void GatherAt(WallPlane pl, Vector3 p, float ml)
+    {
+        if (pl.Ceiling) { RouteWall(pl, p, ml); return; }
+        float down = 0.02f + 0.03f * (float)rng.NextDouble(), side = Rnd() * 0.003f;
+        var q = new Vector3(p.x - pl.V.x * down + pl.U.x * side, p.y - pl.V.y * down + pl.U.y * side, p.z - pl.V.z * down + pl.U.z * side);
+        RouteWallStreak(pl, p, q, ml, cell * 0.6f);
     }
 
     // =====================================================================
@@ -508,24 +581,24 @@ internal sealed partial class FlowCore
     {
         int idx = AllocIndex();
         if (idx < 0) return null;
-        float a = iu * S, b = iv * S;
+        float a = iu * S + pl.Su, b = iv * S + pl.Sv;
         var o = new Vector3(pl.U.x * a + pl.V.x * b + pl.N.x * pl.C,
                             pl.U.y * a + pl.V.y * b + pl.N.y * pl.C,
                             pl.U.z * a + pl.V.z * b + pl.N.z * pl.C);
         var t = new Tile
         {
-            Index = idx, Ix = iu, Iz = iv, IsWall = true, IsCeiling = pl.Ceiling, Plane = pl,
+            Index = idx, Ix = iu, Iz = iv, IsWall = true, IsCeiling = pl.Ceiling, Plane = pl, Carry = pl.Carry,
             Origin = o, U = pl.U, V = pl.V, N = pl.N,
             X0 = o.x, Z0 = o.z, BaseY = o.y,
-            Bed = new float[R * R], Off = new float[R * R], LastWet = Time.time
+            LastWet = Time.time
         };
         slots[idx] = t;
         wallTiles[(pl.Id, iu, iv)] = t;
         pl.Tiles++;
         bakeQueue.Add(t);
         clearOps.Add(idx);
-        bool revived = SettledRevive(t);                      // (0.6.4) a settled tile here comes back whole
-        if (!revived) GhostRevive(t);
+        bool revived = pl.Holder == null && pl.Carry == null && SettledRevive(t);      // (0.6.4) a settled tile here comes back whole (118: not on a press's plate)
+        if (!revived) { t.Bed = new float[R * R]; t.Off = new float[R * R]; if (pl.Holder == null && pl.Carry == null) GhostRevive(t); }
         ResetDrains(idx);
         for (int d = 0; d < 4; d++)
             if (wallTiles.TryGetValue((pl.Id, iu + Dx[d], iv + Dz[d]), out var nb) && nb.Nb[d ^ 1] == null)
@@ -534,7 +607,7 @@ internal sealed partial class FlowCore
                 nb.Nb[d ^ 1] = t;
             }
         nbrDirty = true;
-        if (revived) { bakeQueue.Remove(t); FinishBake(t); }  // its scan was kept: ready at once
+        if (revived) { bakeQueue.Remove(t); FinishBake(t, true); }  // its scan was kept: ready at once
         return t;
     }
 
@@ -555,19 +628,19 @@ internal sealed partial class FlowCore
         var from = new Vector3(s.x + n.x * WallProbe, s.y + n.y * WallProbe, s.z + n.z * WallProbe);
         float bed = Void, off = 0f;
         int queries = 1;
-        if (Physics.Raycast(from, back, out RaycastHit hit, WallProbe * 2f, bakeMask, QueryTriggerInteraction.Ignore))
+        if (Rays.Cast(from, back, out RaycastHit hit, WallProbe * 2f, bakeMask))
         {
-            var hn = hit.normal;
-            if (hn.x * n.x + hn.y * n.y + hn.z * n.z > 0.8f && !IsLoose(hit))
+            Vector3 hn = hit.m_Normal;
+            if (hn.x * n.x + hn.y * n.y + hn.z * n.z > 0.8f && (!LooseHit(hit, t.Carry) || OnItsPlate(t, hit)))
             {
-                var hp = hit.point;
+                Vector3 hp = hit.m_Point;
                 var front = new Vector3(hp.x + n.x * 0.012f, hp.y + n.y * 0.012f, hp.z + n.z * 0.012f);
                 queries++;
-                if (!Physics.CheckSphere(front, 0.006f, bakeMask, QueryTriggerInteraction.Ignore))
+                if (!Rays.Sphere(front, 0.006f, bakeMask) || OnlyPlaten(front, 0.006f, t.Carry))
                 {
                     // ceilings: only a tiny unevenness, so blood creeps into slightly low spots
                     // and gathers there into hanging drops (walls: ridges that make runs wander)
-                    bed = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
+                    bed = hp.y - PlateDy(t) + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
                     off = (hp.x - s.x) * n.x + (hp.y - s.y) * n.y + (hp.z - s.z) * n.z;
                 }
             }
@@ -616,7 +689,7 @@ internal sealed partial class FlowCore
                             float off = a + (b - a) * fz;
                             var hp = WallPoint(t, x + 0.5f, z + 0.5f, off);
                             t.Off[z * R + x] = off;
-                            t.Bed[z * R + x] = hp.y + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));   // as ScanWallCell
+                            t.Bed[z * R + x] = hp.y - PlateDy(t) + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));   // as ScanWallCell
                         }
                     }
                     bakeBlocksFilled++;
@@ -638,9 +711,20 @@ internal sealed partial class FlowCore
         }
 
         // an edge, a corner, a pipe, something against the wall: every cell (the corners are done)
+        int st = Math.Max(1, t.Rough);                                         // (157: roughly at first when many wait)
         for (int z = z0; z <= z1; z++)
             for (int x = x0; x <= x1; x++)
-                if (!IsLatticeCell(x) || !IsLatticeCell(z)) queries += ScanWallCell(t, x, z);
+            {
+                if (IsLatticeCell(x) && IsLatticeCell(z)) continue;
+                int rx = (x - x0) % st, rz = (z - z0) % st;
+                if (rx == 0 && rz == 0) { queries += ScanWallCell(t, x, z); continue; }
+                int from = (z - rz) * R + x - rx, to = z * R + x;
+                float off = t.Off[from];
+                t.Off[to] = off;
+                if (t.Bed[from] <= Void + 1f) { t.Bed[to] = t.Bed[from]; continue; }
+                var hp = WallPoint(t, x + 0.5f, z + 0.5f, off);                // (its own height: blood runs down over it)
+                t.Bed[to] = hp.y - PlateDy(t) + (t.IsCeiling ? CeilingRelief(t, hp) : WallRelief(t, hp));
+            }
         bakeBlocksScanned++;
         return queries;
     }
@@ -653,6 +737,7 @@ internal sealed partial class FlowCore
     // along. Kept so that blood always keeps going down overall: no layer can tilt a run back up.
     private static float WallRelief(Tile t, Vector3 p)
     {
+        if (t.Carry != null) p = p - t.Carry.Moved;
         float u = Dot(p, t.U), v = Dot(p, t.V);
         float drift = ValueNoise(u / 0.12f + 5.3f, v / 0.2f + 2.9f);                 // diagonal drift
         float meander = 0.8f * ValueNoise(u / 0.02f + 3.1f, v / 0.09f + 7.7f)
@@ -663,6 +748,7 @@ internal sealed partial class FlowCore
     // Under a ceiling: gentle low spots ~4 cm apart, about a millimetre deep, where blood gathers.
     private static float CeilingRelief(Tile t, Vector3 p)
     {
+        if (t.Carry != null) p = p - t.Carry.Moved;
         float u = Dot(p, t.U), v = Dot(p, t.V);
         float n = 0.7f * ValueNoise(u / 0.04f + 7.1f, v / 0.04f + 3.3f) + 0.3f * ValueNoise(u / 0.015f + 1.7f, v / 0.015f + 9.4f);
         return 0.001f * (n - 0.5f) * 2f;
@@ -672,7 +758,7 @@ internal sealed partial class FlowCore
     // for blood running down: it drips off there. The per-cell check can miss a paper-thin floor,
     // so each column is also looked down along from its highest open cell. Returns false, and
     // drops the tile, when there is no wall surface in it at all.
-    private bool FinishWallScan(Tile t)
+    private bool FinishWallScan(Tile t, bool again = false)
     {
         int open = 0;
         var down = new Vector3(-t.V.x, -t.V.y, -t.V.z);
@@ -694,6 +780,7 @@ internal sealed partial class FlowCore
                 if (t.Bed[z * R + x] > Void + 1f) open++;
         }
         if (open > 0) return true;
+        if (again) return false;                               // (157: looked at in full later: left as it was)
 
         if (t.Plane != null) bareWall.Add((t.Plane.Id, t.Ix, t.Iz));
         foreach (var d in t.Pending)
@@ -746,6 +833,7 @@ internal sealed partial class FlowCore
                     drainSeen[i] = total;
                     if (delta < 0f) continue;                      // wiped (tile reused): count on from here
                     drainPending[i] += delta * toMl;
+                    if (delta * toMl > 0.002f) t.StirredAt = Time.time;             // (still running over an edge)
                     if (drainPending[i] < MinDripMl) continue;
                     if (drains.Count < 256)
                         drains.Add(new Drain { Tile = ti, Block = bz * CoverBlocks + bx, Cell = (int)(drainCell[i] + 0.5f), Ml = drainPending[i] });
@@ -818,39 +906,18 @@ internal sealed partial class FlowCore
         if (best < 0) { Drip(new Vector3(centre.x, b + 0.004f, centre.z), new Vector3(0, 1, 0), ml); return; }
         var dir = new Vector3(Dx[best], 0f, Dz[best]);
         var lip = new Vector3(centre.x + Dx[best] * cell * 0.5f, b, centre.z + Dz[best] * cell * 0.5f);
-        SpillOver(lip, dir, ml);
+        OverEdge(t, sx, sz, best, lip, dir, ml);
     }
 
     private void SpillOver(Vector3 lip, Vector3 dir, float ml)
     {
         spillsSinceLog++;
-        // the face under the edge: look back at it from just beyond the edge, just below it
-        var from = new Vector3(lip.x + dir.x * 0.04f, lip.y - 0.008f, lip.z + dir.z * 0.04f);
-        if (Settings.WallBlood.Value &&
-            Physics.Raycast(from, new Vector3(-dir.x, 0f, -dir.z), out RaycastHit hit, 0.08f, bakeMask, QueryTriggerInteraction.Ignore))
-        {
-            var n = hit.normal;
-            if (n.y < 0.5f && n.y > -0.4f && n.x * dir.x + n.z * dir.z > 0.5f && !IsLoose(hit))
-            {
-                var pl = PlaneFor(hit.point, n);
-                if (pl != null)
-                {
-                    faceSpillsSinceLog++;
-                    // blood coming over an edge clings to the face and slides down it: lay it as
-                    // a streak from just under the lip downwards (longer the more there is), so
-                    // the run is continuous from the pool above and keeps building as it pours
-                    float len = Math.Clamp(0.03f + 0.08f * ml, 0.03f, 0.15f);
-                    // start right at the lip (the face was found 8 mm under it)
-                    var h = hit.point;
-                    var a = new Vector3(h.x + pl.V.x * 0.006f, h.y + pl.V.y * 0.006f, h.z + pl.V.z * 0.006f);
-                    var b = new Vector3(a.x - pl.V.x * len, a.y - pl.V.y * len, a.z - pl.V.z * len);
-                    RouteWallStreak(pl, a, b, ml);
-                    return;
-                }
-            }
-        }
+        // (a lot at once: the face can't hold all of it, the rest pours off)
+        float onFace = ml > 4f ? 4f + (ml - 4f) * 0.4f : ml;
+        if (ClingToFace(lip, dir, onFace)) ml -= onFace;
+        if (ml <= 0.001f) return;
         // nothing under the edge to run down (an overhang, a thin top): it drips off
-        Drip(new Vector3(lip.x + dir.x * 0.006f, lip.y - 0.004f, lip.z + dir.z * 0.006f), dir, ml);
+        Drip(new Vector3(lip.x + dir.x * 0.008f, lip.y - 0.004f, lip.z + dir.z * 0.008f), dir, ml);
     }
 
     // Blood leaving an edge. Where a wall meets the floor it simply runs onto the floor fluid; from
@@ -870,6 +937,7 @@ internal sealed partial class FlowCore
             Route(p, ml);
             return;
         }
+        if (PourOff(at, away, ml)) return;
         float d = Math.Clamp(MathF.Cbrt(6f * ml * 1e-6f / MathF.PI), 0.0015f, 0.006f);
         var v = new Vector3(away.x * 0.05f, away.y * 0.05f - 0.05f, away.z * 0.05f);
         if (Settings.DebugLog.Value && edgeDripsLogged < 6 && (!below || at.y - hit.point.y > 0.3f))

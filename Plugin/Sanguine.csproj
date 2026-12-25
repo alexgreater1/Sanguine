@@ -40,6 +40,7 @@
     <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(BepInExDir)\interop\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
     <!-- the game's menus are IMGUI (LabHUD.OnGUI); Sanguine's settings rows live in them -->
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(BepInExDir)\interop\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(BepInExDir)\interop\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <!-- the game's own blood sounds (vomited blood) -->
     <Reference Include="UnityEngine.AudioModule"><HintPath>$(BepInExDir)\interop\UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(BepInExDir)\interop\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
@@ -53,6 +54,11 @@
   <ItemGroup>
     <EmbeddedResource Include="$(BundleFile)" LogicalName="carlflow.bundle" Condition="Exists('$(BundleFile)')" />
   </ItemGroup>
+
+  <!-- (182) The calls into the game made direct (tools/fastcalls, Plugin/Fast.cs); -p:FastCalls=false leaves it out: the same mod, slower. -->
+  <Target Name="FastCalls" AfterTargets="Build" BeforeTargets="CopyToDist" Condition="'$(FastCalls)' != 'false'">
+    <Exec Command="dotnet run --project &quot;$(MSBuildThisFileDirectory)..\tools\fastcalls\fastcalls.csproj&quot; -c Release -v q --property:CecilDir=&quot;$(BepInExDir)\core&quot; -- &quot;$(TargetPath)&quot; &quot;$(BepInExDir)\interop&quot; &quot;$(BepInExDir)\core&quot;" EnvironmentVariables="MSBUILDDISABLENODEREUSE=1" />
+  </Target>
 
   <!-- After every build, put Sanguine.dll in dist\Sanguine (the folder you drag into BepInEx\plugins). -->
   <Target Name="CopyToDist" AfterTargets="Build">

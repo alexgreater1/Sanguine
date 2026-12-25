@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -56,8 +59,8 @@ internal sealed partial class FlowCore
 
     private void UpdateWallSmears(float dt, float now)
     {
-        float carryK = Math.Max(0f, Settings.SmearCarry.Value);
-        if (smearsBroken || !Settings.WallBlood.Value || carryK <= 0f || dt <= 1e-5f || smearParts.Count == 0) return;
+        float carryK = Math.Max(0f, Settings.Blood(Settings.SmearCarry));
+        if (smearsBroken || !Settings.Blood(Settings.WallBlood) || carryK <= 0f || dt <= 1e-5f || smearParts.Count == 0) return;
         try
         {
             int frame = Time.frameCount;
@@ -84,7 +87,7 @@ internal sealed partial class FlowCore
                     dt = dtAll * 4f;
                 }
                 float r = sp.Radius;
-                float cap = 60f * r;                                     // ml it can hold: torso ~9, hand ~3
+                float cap = 90f * r;                                     // ml it can hold: torso ~13, hand ~4 (0.6.4: was 60 x r)
                 var rb = z.Body;
                 Vector3 c = rb != null ? rb.position : z.transform.position;
 
@@ -114,14 +117,14 @@ internal sealed partial class FlowCore
                 // lying or dragging in a pool: soaks blood up
                 if (touching && cn.y >= 0.5f)
                 {
-                    var t = FindNear(Cell(cp.x), Cell(cp.z), cp.y, 0.3f);
+                    var t = FindNear(Cell(cp.x), Cell(cp.z), cp.y, 0.3f, CarrierAt(cp));
                     if (t != null && t.Ready && !t.IsWall && WetAt(t, cp) > 0.0003f)
                         st.Ml = Math.Min(cap, st.Ml + 6f * carryK * dt);
                 }
 
                 // a bloody part against a wall the game hasn't reported: look for one beside it
                 // (ceilings count too: a body pressed up against one, or thrown along it)
-                bool ceilings = Settings.CeilingBlood.Value;
+                bool ceilings = Settings.Blood(Settings.CeilingBlood);
                 bool wall = touching && cn.y < 0.5f && (cn.y > -0.4f || ceilings);
                 if (!wall && st.Ml > 0.05f)
                 {
@@ -163,12 +166,12 @@ internal sealed partial class FlowCore
                         float du = along / moved, dv = up / moved;
                         // across the direction of motion, in the wall's plane
                         float au = -dv, av = du;
-                        int lines = Math.Clamp(2 + (int)(r / 0.04f), 2, 5);
-                        float sigma = Math.Clamp(r * 0.07f, cell * 0.45f, 0.008f);
-                        // runs out over half a metre or so, but each streak is laid at least ~0.5 mm
+                        int lines = Math.Clamp(3 + (int)(r / 0.04f), 3, 5);
+                        float sigma = Math.Clamp(r * 0.11f, cell * 0.55f, 0.014f);   // (0.6.4: 0.07, <= 8 mm)
+                        // runs out over half a metre or so, but each streak is laid at least ~0.8 mm
                         // thick while there is blood for it (the heavier ones run down in drips)
                         float give = st.Ml * (1f - MathF.Exp(-moved / 0.35f));
-                        float film = 0.0005f * Math.Min(carryK, 2f);
+                        float film = 0.0008f * Math.Min(carryK, 2f);
                         float need = lines * film * (2f * MathF.PI * sigma * sigma + moved * 2.5066f * sigma) * 1e6f
                                      / Math.Max(0.1f, Settings.VolumeScale.Value);
                         give = Math.Min(st.Ml, Math.Max(give, need));
@@ -179,12 +182,12 @@ internal sealed partial class FlowCore
                         for (int j = 0; j < lines; j++) wsum += LineWeight(j, st);
                         for (int j = 0; j < lines; j++)
                         {
-                            float o = (j == 0 ? st.O0 : j == 1 ? st.O1 : j == 2 ? st.O2 : j == 3 ? st.O3 : st.O4) * r * 0.75f;
+                            float o = (j == 0 ? st.O0 : j == 1 ? st.O1 : j == 2 ? st.O2 : j == 3 ? st.O3 : st.O4) * r;
                             var off = new Vector3(pl.U.x * au * o + pl.V.x * av * o, pl.U.y * au * o + pl.V.y * av * o, pl.U.z * au * o + pl.V.z * av * o);
                             float lw = LineWeight(j, st);
                             RouteWallStreak(pl, st.At + off, cp + off, lineMl * lw / wsum, lw > 1f ? sigma * 0.7f : sigma);
                         }
-                        if (bead > 0f) RouteWall(pl, cp, bead);
+                        if (bead > 0f) GatherAt(pl, cp, bead);
                         st.Ml -= give;
                         wallSmearsSinceLog++;
                     }

@@ -3,7 +3,7 @@
 // Each tile covers TileSize x TileSize metres of floor at TileRes x TileRes cells.
 //
 // Textures (all atlas-sized unless noted):
-//   _CFState : x = liquid depth (m), y = dried stain (m), z = age of liquid (s), w = oxidation 0..1
+//   _CFState : x = liquid depth (m), y = dried stain (m), z = age of liquid (s), w = oxidation 0..1; (127) 1..1.3 = cooked, 1.3..2 = charred by fire
 //   _CFFlux  : outflow rates towards L(-x) R(+x) D(-z) U(+z), in metres of depth per second
 //   _CFBed   : r = world height of the surface under each cell (m). > 500 = blocked, < -500 = drop-off
 //              (a drop-off's state .x keeps a running total of the blood drained into it).
@@ -24,6 +24,8 @@ Shader "Hidden/CarlFlow/Sim"
 
         CGINCLUDE
         #include "UnityCG.cginc"
+        #include "CarlFlowFire.cginc"                     // (127) heat of the game's fires
+        #include "CarlFlowSoak.cginc"
 
         sampler2D _CFState;
         sampler2D _CFFlux;
@@ -50,6 +52,14 @@ Shader "Hidden/CarlFlow/Sim"
         float4 _CFFluid;      // x = yield depth, y = front depth, z = mobility power, w = clot seconds
         float4 _CFDry;        // x = evaporation m/s, y = drying m/s after clot, z = stain per wetting, w = oxidise seconds
         float4 _CFStatsSize;  // xy = stats target size in px
+        // Rinse water (FlowCore.Rinse.cs): a liquid of its own over the blood, with its own depth and
+        // flow and none of the blood's settings. Blood under it is taken up into it (Washed) and
+        // never put back, so whatever it covers dries clean. Nothing here runs while there is none.
+        float4 _CFWater;      // x = 1 while there is water, y = its speed (m/s per unit of slope, where it is ~1 mm deep), z = how deep it holds at a dry edge (m), w = how much of its momentum survives a step
+        float4 _CFWaterDry;   // x = it dries this fast (m/s), y = and by this share of its depth (1/s), z = how much of its blood tint survives a step
+        sampler2D _CFWaterState; // x = water (m), y = blood in it (m), before this step
+        sampler2D _CFWaterOld;   // (WAVE) the water before this step, when _CFWaterState is already the new one
+        sampler2D _CFWaterFlux;  // its outflow, as _CFFlux
         float  _CFSplatCount;   // splats this frame (0 on all but the frame's first step)
         sampler2D _CFSplatRange; // per tile: x = first splat, y = how many (splats are sorted by tile)
         #define MAX_SPLATS 1024.0 // width of _CFSplats (FlowCore.MaxSplats)
@@ -153,6 +163,8 @@ Shader "Hidden/CarlFlow/Sim"
             return smoothstep(0.7, 0.93, ridge);
         }
 
+        float WaterDepth(int2 q) { return _CFWater.x > 0.5 ? Load(_CFWaterState, q).x : 0; }
+
         // Liquid depth in a cell that holds blood (0 in blocked cells and drop-offs; drop-offs
         // keep a running total of what drained into them instead, see HEIGHT).
         float LiveDepth(int2 q)
@@ -172,19 +184,29 @@ Shader "Hidden/CarlFlow/Sim"
         //           fraction = how much of the dried stain under its middle it scrubs off.
         //           (0.6.3) whole part 2000..2499: a dried smear mark: amplitude (m) goes straight into
         //           the stain (`dried`), no liquid (the game's own smear stains, hidden with its marks).
-        float SplatAmount(int k, int2 p, float myTile, out float froth, out float ox, out float scrub, out float dried)
+        //           whole part >= 3000: water (the rinse key): amplitude goes into `water`, no blood;
+        //           fraction = how bloody it already is.
+        //           (0.6.4) the tile index's fraction: how high it lies (0 = anywhere): (f - 0.5) x 2.1 m
+        //           over the tile's height. Only cells within 6 cm of that take it: not the step below.
+        //           `level` = this cell's own height over the tile's.
+        float SplatAmount(int k, int2 p, float myTile, float level, out float froth, out float ox, out float scrub, out float dried, out float2 water)
         {
             float u = (k + 0.5) / MAX_SPLATS;
             float4 a = tex2Dlod(_CFSplats, float4(u, 0.25, 0, 0));
             float4 c = tex2Dlod(_CFSplats, float4(u, 0.75, 0, 0));
             float whole = floor(c.y);
-            bool mop = whole > 2499.5;
-            bool mark = !mop && whole > 1999.5;
-            froth = (mop || mark) ? 0 : saturate((c.y - whole) / 0.999);
-            ox = (mop || mark) ? 0 : clamp(whole / 500.0 - 2.0, -2.0, 1.0);
+            bool rinse = whole > 2999.5;
+            bool mop = !rinse && whole > 2499.5;
+            bool mark = !rinse && !mop && whole > 1999.5;
+            bool blood = !(rinse || mop || mark);
+            froth = blood ? saturate((c.y - whole) / 0.999) : 0;
+            ox = blood ? clamp(whole / 500.0 - 2.0, -2.0, 1.0) : 0;
             scrub = 0;
             dried = 0;
-            if (abs(c.x - myTile) > 0.5) return 0;
+            water = 0;
+            float ofTile = floor(c.x), high = c.x - ofTile;
+            if (abs(ofTile - myTile) > 0.5) return 0;
+            if (high > 0.005 && abs((high - 0.5) * 2.1 - level) > 0.06) return 0;
             float2 pc = (p + 0.5) - a.xy;
             float2 se = c.zw - a.xy;
             float L2 = dot(se, se);
@@ -193,7 +215,20 @@ Shader "Hidden/CarlFlow/Sim"
             float g = exp(-dot(dd, dd) / (2.0 * a.z * a.z));
             if (mop) scrub = saturate((c.y - whole) / 0.999) * g;
             if (mark) { dried = a.w * g; return 0; }
+            if (rinse) { water = a.w * g * float2(1.0, (c.y - whole) / 0.999); return 0; }
             return a.w * g;
+        }
+
+        // Blood (m) the water on a cell takes up in a step: x = liquid, y = dried. A film of it
+        // dissolves blood until it is full of it; water landing hard (the jet: `landed` m) knocks it
+        // loose. Under a deep pool the dried layer is out of reach. Both HEIGHT passes (the blood's
+        // and the water's) work it out, from the same state.
+        float2 Washed(float2 blood, float w, float inIt, float landed, float dt)
+        {
+            float room = saturate(w / 1e-4) * saturate(1.0 - inIt / max(0.6 * (w + inIt), 1e-7));
+            float2 t = float2(0.0016, 0.0005) * (dt * room) + landed * float2(1.0, 0.5);
+            t.y *= 1.0 - saturate(blood.x / 2e-4);
+            return min(t, max(blood, 0));
         }
 
         // The pushers (things moving through blood) whose path this frame comes near p's tile, as
@@ -230,6 +265,100 @@ Shader "Hidden/CarlFlow/Sim"
             q = nt * R + l;
             return true;
         }
+
+        // (165) Does this wall cell stand upright (blood runs down it), or is it a ceiling? By its own bed: a wall's falls a cell per cell.
+        bool Upright(int2 p, float b)
+        {
+            int2 q;
+            float bn = Nb(p, 2, q) ? Load(_CFBed, q).r : -1e6;
+            if (abs(bn) < WALL) return b - bn > 0.5 * _CFSim.z;
+            bn = Nb(p, 3, q) ? Load(_CFBed, q).r : -1e6;
+            return abs(bn) < WALL ? bn - b > 0.5 * _CFSim.z : true;
+        }
+        // (165) how hard the wall holds blood at a cell, 0 (lets go) .. 1: smooth lanes, long up and down and a few cells across, that wander
+        // a little. (Before: a random number per 3 x 3 cells. Its square patches gave runs saw-toothed sides and blood that couldn't get past
+        // one spread out level under it: square bars, a woven pattern in every smear)
+        float GripHash(float2 i) { return frac(sin(dot(i, float2(12.9898, 78.233))) * 43758.5453); }
+        float GripNoise(float2 x)
+        {
+            float2 i = floor(x), f = x - i;
+            f = f * f * (3.0 - 2.0 * f);
+            return lerp(lerp(GripHash(i), GripHash(i + float2(1, 0)), f.x), lerp(GripHash(i + float2(0, 1)), GripHash(i + 1.0), f.x), f.y);
+        }
+        float WallGrip(int2 q)
+        {
+            float2 c = float2(q) + 0.5;
+            c.x += 3.0 * (GripNoise(float2(c.x / 37.0, c.y / 15.0) + 5.7) - 0.5);
+            float n = GripNoise(c / float2(2.3, 17.0)) * 0.72 + GripNoise(c / float2(7.0, 11.0) + 31.0) * 0.28;
+            return smoothstep(0.2, 0.8, n);
+        }
+
+        // (166) An upright wall isn't quite plumb nor even: in places it leans a little to one side, so a run there goes down at a slant, and in others
+        // blood sticks (owner: "they all move straight downwards, some could go off to the side and some droplets could stop half way").
+        // w = (metres along the wall, height): the same on both sides of a patch's edge
+        float WallLean(float2 w)
+        {
+            float where = smoothstep(0.34, 0.62, CNoise(w / float2(0.21, 0.47) + 17.3));
+            return where * 0.030 * (CNoise(w / float2(0.075, 0.24) + 3.9) - 0.5);
+        }
+        float WallStall(float2 w) { return 1.0 + 2.4 * smoothstep(0.62, 0.80, CNoise(w / float2(0.043, 0.030) + 61.7)); }
+
+        // The neighbour across this edge is asleep (its index + 0.25: FlowCore.Doze.cs): nothing may
+        // flow onto it, or it would be lost. Everything else reads it as usual.
+        bool Asleep(int2 p, int d)
+        {
+            int R = (int)_CFAtlas.z;
+            int2 tile = TileOf(p), l = (p - tile * R) + DirOf(d);
+            if (l.x >= 0 && l.y >= 0 && l.x < R && l.y < R) return false;
+            return frac(max(Comp(tex2Dlod(_CFNbr, TileTexel(tile)), d), 0.0)) > 0.1;
+        }
+
+        // Objects moving through a liquid (bodies, limbs, props, the player, the rinse's jet): what
+        // they push out of a column h deep at floor cell p, per direction. Liquid under one is
+        // carried along at its speed, so it piles up in front, thins behind and leaves a smear;
+        // streaks across the direction of motion make the smear streaky. Something pressing down
+        // squeezes it out sideways. `give` = how readily it moves (clotted blood barely).
+        float4 PushFlux(int2 p, float b, float h, float give)
+        {
+            int np = (int)_CFPushCount;
+            uint pm = np > 0 ? PushMaskOf(p) : 0u;
+            if (pm == 0u) return 0;
+            float2 cw = CellWorld(p);
+            float4 add = 0;
+            [loop] for (int k = 0; k < np; k++)
+            {
+                if (((pm >> (uint)k) & 1u) == 0u) continue;   // nowhere near this tile
+                float u = (k + 0.5) / MAX_PUSH;
+                float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
+                float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));
+                float4 pp = tex2Dlod(_CFPush, float4(u, 5.0 / 6.0, 0, 0));   // where it was last frame
+                if (abs(b - pb.z) > 0.35) continue;                 // another floor level
+                // footprint swept along the path since last frame, so a fast drag pushes
+                // every cell it crossed, not just the spots where frames happened to land
+                float2 ab = pa.xy - pp.xy;
+                float L2 = dot(ab, ab);
+                float ts = L2 > 1e-8 ? saturate(dot(cw - pp.xy, ab) / L2) : 1.0;
+                float2 dd = cw - (pp.xy + ab * ts);
+                float dist = length(dd);
+                float w = saturate(1.0 - dist / pa.z);
+                if (w <= 0) continue;
+                w = w * w * (3.0 - 2.0 * w);
+
+                float2 v = pb.xy;
+                float sp = length(v);
+                float2 vn = sp > 1e-4 ? v / sp : float2(0, 0);
+                float across = dot(dd, float2(-vn.y, vn.x));
+                float streak = lerp(0.35, 1.3, frac(sin(floor(across / 0.006) * 12.9898 + k * 7.31) * 43758.5453));
+
+                float rate = h / _CFSim.z * pa.w * w * give;        // whole column moves at v
+                add += rate * streak * float4(max(0, -v.x), max(0, v.x), max(0, -v.y), max(0, v.y));
+
+                float2 rd = dist > 1e-5 ? dd / dist : float2(0, 0);
+                float squeeze = rate * pb.w * 0.6;                  // ~0.6 m/s outward while pressing
+                add += squeeze * float4(max(0, -rd.x), max(0, rd.x), max(0, -rd.y), max(0, rd.y));
+            }
+            return add;
+        }
         ENDCG
 
         // 0: FLUX ------------------------------------------------------------
@@ -249,6 +378,8 @@ Shader "Hidden/CarlFlow/Sim"
                 float H = b + h;
                 float4 fo = Load(_CFFlux, p);
                 bool onWall = TileIsWall(p);
+                bool upright = onWall && Upright(p, b);
+                float lean = upright ? WallLean(float2(CellWorld(p).x, b)) : 0.0;
 
                 float mob = pow(saturate(h / _CFFluid.y), _CFFluid.z);
                 mob *= saturate(1.0 - s.z / _CFFluid.w);           // clotting slows it to a stop
@@ -263,7 +394,7 @@ Shader "Hidden/CarlFlow/Sim"
                     dHs[d] = 0;
                     open[d] = false;
                     int2 q;
-                    if (!Nb(p, d, q)) continue;                    // no tile there yet: treat as a wall
+                    if (!Nb(p, d, q) || Asleep(p, d)) continue;    // no tile there yet: treat as a wall
                     float bn = Load(_CFBed, q).r;
                     if (bn > WALL) continue;                       // real wall
                     // drop-off: no floor (a ledge), the floor below a wall, or a sheer drop to lower floor
@@ -272,6 +403,8 @@ Shader "Hidden/CarlFlow/Sim"
                     if (d == 0) pushable.x = 1; else if (d == 1) pushable.y = 1; else if (d == 2) pushable.z = 1; else pushable.w = 1;
                     float4 sq = Load(_CFState, q);
                     float dHq = drop ? h : H - (bn + sq.x);
+                    float leans = 0;                               // (166) how far it leans that way over this one cell
+                    if (upright && !drop) { leans = lean - WallLean(float2(CellWorld(q).x, bn)); dHq += leans; }
                     if (onWall)
                     {
                         // Blood clings to a wall: it only runs on (onto dry wall, or off an edge)
@@ -284,9 +417,10 @@ Shader "Hidden/CarlFlow/Sim"
                             // a wall is not equally "sticky" everywhere (dust, paint, grime): in
                             // patches blood clings up to half as much again or lets go at half,
                             // so runs stall, bead up, branch and set off again at different spots
-                            float2 pc = floor(float2(q) / 3.0);
-                            float patch = frac(sin(dot(pc, float2(12.9898, 78.233))) * 43758.5453);
-                            stick *= lerp(0.5, 1.5, patch);
+                            stick *= lerp(0.8, 2.1, WallGrip(q));
+                            // (165) the side of a run is pinned where it wetted the wall: blood hardly spreads sideways onto dry wall,
+                            // it gathers and goes down (thin runs, a heavy drop at each one's tip)
+                            if (upright) stick *= WallStall(float2(CellWorld(q).x, bn)) * (d < 2 ? lerp(3.2, 1.25, saturate(leans / (0.28 * _CFSim.z))) : 1.0);
                             if (min(dHq, h) < stick) continue;
                         }
                     }
@@ -335,51 +469,8 @@ Shader "Hidden/CarlFlow/Sim"
                 }
                 float4 F = float4(f[0], f[1], f[2], f[3]);
 
-                // Objects moving through the blood (bodies, limbs, props, the player). Blood under
-                // one is carried along at its speed, so it piles up in front, thins behind and
-                // leaves a smear; streaks across the direction of motion make the smear streaky.
-                // Something pressing down squeezes blood out sideways. Clotted blood barely moves.
-                int np = (int)_CFPushCount;
-                uint pm = np > 0 && !onWall ? PushMaskOf(p) : 0u;
-                if (pm != 0u)                                      // things push blood on floors only
-                {
-                    float2 cw = CellWorld(p);
-                    float clotK = saturate(1.0 - 0.85 * s.z / _CFFluid.w);
-                    float4 add = 0;
-                    [loop] for (int k = 0; k < np; k++)
-                    {
-                        if (((pm >> (uint)k) & 1u) == 0u) continue;   // nowhere near this tile
-                        float u = (k + 0.5) / MAX_PUSH;
-                        float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
-                        float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));
-                        float4 pp = tex2Dlod(_CFPush, float4(u, 5.0 / 6.0, 0, 0));   // where it was last frame
-                        if (abs(b - pb.z) > 0.35) continue;                 // another floor level
-                        // footprint swept along the path since last frame, so a fast drag pushes
-                        // every cell it crossed, not just the spots where frames happened to land
-                        float2 ab = pa.xy - pp.xy;
-                        float L2 = dot(ab, ab);
-                        float ts = L2 > 1e-8 ? saturate(dot(cw - pp.xy, ab) / L2) : 1.0;
-                        float2 dd = cw - (pp.xy + ab * ts);
-                        float dist = length(dd);
-                        float w = saturate(1.0 - dist / pa.z);
-                        if (w <= 0) continue;
-                        w = w * w * (3.0 - 2.0 * w);
-
-                        float2 v = pb.xy;
-                        float sp = length(v);
-                        float2 vn = sp > 1e-4 ? v / sp : float2(0, 0);
-                        float across = dot(dd, float2(-vn.y, vn.x));
-                        float streak = lerp(0.35, 1.3, frac(sin(floor(across / 0.006) * 12.9898 + k * 7.31) * 43758.5453));
-
-                        float rate = h / _CFSim.z * pa.w * w * clotK;       // whole column moves at v
-                        add += rate * streak * float4(max(0, -v.x), max(0, v.x), max(0, -v.y), max(0, v.y));
-
-                        float2 rd = dist > 1e-5 ? dd / dist : float2(0, 0);
-                        float squeeze = rate * pb.w * 0.6;                  // ~0.6 m/s outward while pressing
-                        add += squeeze * float4(max(0, -rd.x), max(0, rd.x), max(0, -rd.y), max(0, rd.y));
-                    }
-                    F += add * pushable;
-                }
+                // things moving through it push it along (on floors only; clotted blood barely moves)
+                if (!onWall) F += PushFlux(p, b, h, saturate(1.0 - 0.85 * s.z / _CFFluid.w)) * pushable;
 
                 float tot = (F.x + F.y + F.z + F.w) * _CFSim.x;
                 if (tot > h) F *= h / tot;                         // never move more than is there
@@ -421,23 +512,39 @@ Shader "Hidden/CarlFlow/Sim"
                 float h = max(0, s.x + dt * (inF - outF));
 
                 // fresh blood from the game
-                float added = 0, scrubbed = 0, marked = 0;
+                float added = 0, scrubbed = 0, marked = 0, landed = 0, level = sr.y > 0 ? b - tex2Dlod(_CFTiles, TileTexel(TileOf(p))).z : 0;
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
                     float froth, ox, scrub, dried;
-                    added += SplatAmount(k, p, myTile, froth, ox, scrub, dried);
+                    float2 water;
+                    added += SplatAmount(k, p, myTile, level, froth, ox, scrub, dried, water);
                     scrubbed = max(scrubbed, scrub);
                     marked += dried;
+                    landed += water.x;
                 }
                 h = max(0, h + added);                         // (splashes and the mop take blood out: never below empty)
 
                 float stain = s.y * (1.0 - saturate(scrubbed)), age = s.z, oxy = s.w;   // the mop scrubs dried blood off
+                // (165) walls: how long blood has been there starts when it gets there (bare wall counted on, so a run onto it was old at once)
+                if (s.x < 1e-7 && s.y < 1e-7 && TileIsWall(p)) oxy = 0;
                 stain = min(stain + marked, max(stain, 0.0006));  // smear marks build up, to ~0.6 mm (fully dark at 0.4)
                 if (added > 0)
                 {
                     float fresh = saturate(added / max(h, 1e-7));
                     age *= 1.0 - fresh;
                     oxy *= 1.0 - fresh;
+                }
+
+                // rinse water on it takes blood up, wet and dried (it goes into the water and stays out)
+                if (_CFWater.x > 0.5)
+                {
+                    float2 wa = Load(_CFWaterState, p).xy;
+                    if (wa.x + landed > 1e-7)
+                    {
+                        float2 off = Washed(float2(h, stain), wa.x, wa.y, landed, dt);
+                        h -= off.x;
+                        stain -= off.y;
+                    }
                 }
 
                 // Liquid that passes leaves a thin residue behind, and that residue comes out of
@@ -456,7 +563,52 @@ Shader "Hidden/CarlFlow/Sim"
                 stain += e;
 
                 if (h > 0) age += dt;
-                oxy = saturate(oxy + dt / _CFDry.w);
+                oxy = max(oxy, saturate(oxy + dt / _CFDry.w));     // (over 1: cooked / charred by fire, kept)
+
+                // (127) blood in fire: it boils off (~0.6 mm a second where the fire is hottest; what was in it stays as a crust),
+                // cooks (sets at once, darkens), and once boiled dry chars black (oxidation past 1, up to 2). Floors only
+                if (_CFHeatK.x > 0.5)
+                {
+                    float2 cw = CellWorld(p);
+                    float heat = HeatAt(float3(cw.x, b, cw.y)) * _CFHeatK.y * (TileIsWall(p) ? 0.0 : 1.0);
+                    float boil = min(h, heat * 0.0003 * dt);
+                    h -= boil;
+                    stain += boil * 0.5;
+                    age += dt * heat * 30.0;
+                    // darkens fast, cooks (1 .. 1.3) while wet, chars (1.3 .. 2) only once boiled dry
+                    float wetK = saturate(h / 0.0002);
+                    float any = step(1e-6, stain + h);
+                    float cap = lerp(2.0, 1.3, wetK);
+                    oxy = max(oxy, min(cap, oxy + dt * heat * lerp(0.5, 0.25, wetK) * any));
+                }
+
+                // (128) a dry charred crust (or a cooked one) breaks under things moving over it: feet, bodies dragged, the mop. Charred
+                // crust is trodden into soot (oxidation 2 .. 2.5) and thinned, the floor showing through the marks; cooked crust only thins
+                int np = (int)_CFPushCount;
+                if (np > 0 && oxy > 1.02 && h < 0.00005 && stain > 1e-6 && !TileIsWall(p))
+                {
+                    uint pm = PushMaskOf(p);
+                    float2 cw = CellWorld(p);
+                    float crush = 0;
+                    [loop] for (int n = 0; n < np; n++)
+                    {
+                        if (((pm >> (uint)n) & 1u) == 0u) continue;
+                        float u = (n + 0.5) / MAX_PUSH;
+                        float4 pa = tex2Dlod(_CFPush, float4(u, 1.0 / 6.0, 0, 0));
+                        float4 pb = tex2Dlod(_CFPush, float4(u, 0.5, 0, 0));
+                        float4 pp = tex2Dlod(_CFPush, float4(u, 5.0 / 6.0, 0, 0));
+                        if (abs(b - pb.z) > 0.35) continue;
+                        float2 ab = pa.xy - pp.xy;
+                        float L2 = dot(ab, ab);
+                        float ts = L2 > 1e-8 ? saturate(dot(cw - pp.xy, ab) / L2) : 1.0;
+                        float w = saturate(1.1 - length(cw - (pp.xy + ab * ts)) / pa.z);
+                        crush = max(crush, w * saturate(length(pb.xy) / 0.3 + pb.w));   // moving over it, or pressing down on it
+                    }
+                    float k = saturate(crush * dt * 10.0);
+                    float charred = saturate((oxy - 1.3) / 0.3);
+                    stain *= 1.0 - k * lerp(0.25, 0.45, charred);
+                    oxy = lerp(oxy, max(oxy, min(2.5, max(oxy, 2.0) + k * 0.5)), charred * step(1e-4, k));
+                }
                 return float4(h, stain, age, oxy);
             }
             ENDCG
@@ -485,8 +637,8 @@ Shader "Hidden/CarlFlow/Sim"
         }
 
         // 4: STATS (one pair of pixels per tile, read back by the CPU) -------
-        //    even x: max depth on the L R D U edges
-        //    odd  x: (approx. volume in depth*cells, max depth, max stain, 0)
+        //    even x: max depth on the L R D U edges (blood or rinse water)
+        //    odd  x: (deepest rinse water, max depth, max stain, deepest as drawn)
         Pass
         {
             CGPROGRAM
@@ -497,31 +649,51 @@ Shader "Hidden/CarlFlow/Sim"
             {
                 int2 sp = (int2)floor(i.uv * _CFStatsSize.xy);
                 int R = (int)_CFAtlas.z;
-                int2 o = int2(sp.x >> 1, sp.y) * R;
-                if ((sp.x & 1) == 0)
+                int2 o = int2((uint)sp.x / 3u, sp.y) * R;
+                int part = (int)((uint)sp.x % 3u);
+                if (part == 2)
+                {
+                    // how much is still going on (FlowCore.Doze.cs): x = blood changing place (ml/s: what
+                    // flows into each cell less what flows out), y = the highest ripple (m)
+                    float net = 0, ripple = 0;
+                    [loop] for (int v = 1; v < R - 1; v += 2)
+                    {
+                        [loop] for (int u = 1; u < R - 1; u += 2)
+                        {
+                            int2 c = o + int2(u, v);
+                            float4 f = Load(_CFFlux, c);
+                            float inF = Load(_CFFlux, c + int2(-1, 0)).y + Load(_CFFlux, c + int2(1, 0)).x
+                                      + Load(_CFFlux, c + int2(0, -1)).w + Load(_CFFlux, c + int2(0, 1)).z;
+                            net += abs(inF - (f.x + f.y + f.z + f.w));
+                            ripple = max(ripple, abs(Load(_CFWave, c).x));
+                        }
+                    }
+                    return float4(net * 4.0 * _CFSim.z * _CFSim.z * 1e6, ripple, 0, 0);
+                }
+                if (part == 0)
                 {
                     float4 e = 0;
                     [loop] for (int j = 0; j < R; j++)
                     {
-                        e.x = max(e.x, LiveDepth(o + int2(0, j)));
-                        e.y = max(e.y, LiveDepth(o + int2(R - 1, j)));
-                        e.z = max(e.z, LiveDepth(o + int2(j, 0)));
-                        e.w = max(e.w, LiveDepth(o + int2(j, R - 1)));
+                        e.x = max(e.x, LiveDepth(o + int2(0, j)) + WaterDepth(o + int2(0, j)));
+                        e.y = max(e.y, LiveDepth(o + int2(R - 1, j)) + WaterDepth(o + int2(R - 1, j)));
+                        e.z = max(e.z, LiveDepth(o + int2(j, 0)) + WaterDepth(o + int2(j, 0)));
+                        e.w = max(e.w, LiveDepth(o + int2(j, R - 1)) + WaterDepth(o + int2(j, R - 1)));
                     }
                     return e;
                 }
-                float vol = 0, mx = 0, st = 0, sh = 0;
+                float wat = 0, mx = 0, st = 0, sh = 0;
                 [loop] for (int y = 0; y < R; y += 2)
                 {
                     [loop] for (int x = 0; x < R; x += 2)
                     {
                         if (Load(_CFBed, o + int2(x, y)).r < -WALL) continue;   // drop-offs hold drained totals
                         float4 s = Load(_CFState, o + int2(x, y));
-                        vol += s.x; mx = max(mx, s.x); st = max(st, s.y);
+                        wat = max(wat, WaterDepth(o + int2(x, y))); mx = max(mx, s.x); st = max(st, s.y);
                         sh = max(sh, Load(_CFShowTex, o + int2(x, y)).r);   // for the debug log
                     }
                 }
-                return float4(vol * 4.0, mx, st, sh);
+                return float4(wat, mx, st, sh);
             }
             ENDCG
         }
@@ -537,10 +709,11 @@ Shader "Hidden/CarlFlow/Sim"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.5
-            float2 DepthStainAt(int2 q)
+            float2 DepthStainAt(int2 q, float b, bool wallT)
             {
                 float bq = Load(_CFBed, q).r;
                 if (bq > WALL || bq < -WALL) return 0;
+                if (!wallT && abs(bq - b) > LEDGE) return 0;       // the step above or below
                 return Load(_CFState, q).xy;
             }
             // walk |n| cells in direction d (0/1 = -x/+x, 2/3 = -z/+z), crossing tiles
@@ -567,22 +740,24 @@ Shader "Hidden/CarlFlow/Sim"
                 if (b > WALL || b < -WALL) return 0;
                 // walls get a narrower 3x3 (1-2-1) blur, so runs down them stay narrow streaks
                 bool wallT = TileIsWall(p);
+                // (165) and, where it runs down, 5 cells up and down: a run is smooth along its way, not a knot per cell
+                bool tall = !wallT || Upright(p, b);
                 const float bw5[5] = { 1, 4, 6, 4, 1 };
-                const float bw3[5] = { 0, 1, 2, 1, 0 };
+                const float bw3[5] = { 0, 4, 8, 4, 0 };
                 float2 sum = 0;
                 [unroll] for (int dz = -2; dz <= 2; dz++)
                 {
                     [unroll] for (int dx = -2; dx <= 2; dx++)
                     {
-                        float w = wallT ? bw3[dx + 2] * bw3[dz + 2] : bw5[dx + 2] * bw5[dz + 2];
+                        float w = (wallT ? bw3[dx + 2] : bw5[dx + 2]) * (tall ? bw5[dz + 2] : bw3[dz + 2]);
                         if (w <= 0) continue;
                         int2 q = p;
                         if (!Walk(q, dx, 0, 1)) continue;
                         if (!Walk(q, dz, 2, 3)) continue;
-                        sum += w * DepthStainAt(q);
+                        sum += w * DepthStainAt(q, b, wallT);
                     }
                 }
-                return float4(sum / (wallT ? 16.0 : 256.0), 0, 0);
+                return float4(sum / 256.0, 0, 0);
             }
             ENDCG
         }
@@ -604,9 +779,9 @@ Shader "Hidden/CarlFlow/Sim"
                 int2 p = Pix(i.uv);
                 float b = Load(_CFBed, p).r;
                 if (b > WALL || b < -WALL) return 0;
-                float hN = Load(_CFState, p).x;
+                float hN = Load(_CFState, p).x + WaterDepth(p);        // (rinse water ripples the same way)
                 if (hN < WAVE_MIN_DEPTH) return 0;
-                float hO = Load(_CFStateOld, p).x;
+                float hO = Load(_CFStateOld, p).x + (_CFWater.x > 0.5 ? Load(_CFWaterOld, p).x : 0);
                 float2 wv = Load(_CFWave, p).xy;
 
                 float lap = 0;
@@ -617,7 +792,7 @@ Shader "Hidden/CarlFlow/Sim"
                     if (Nb(p, d, q))
                     {
                         float bq = Load(_CFBed, q).r;
-                        if (bq < WALL && bq > -WALL && Load(_CFState, q).x >= WAVE_MIN_DEPTH)
+                        if (bq < WALL && bq > -WALL && Load(_CFState, q).x + WaterDepth(q) >= WAVE_MIN_DEPTH)
                             wn = Load(_CFWave, q).x;
                     }
                     lap += wn - wv.x;
@@ -625,7 +800,12 @@ Shader "Hidden/CarlFlow/Sim"
                 float dt = _CFSim.x;
                 float cell = _CFSim.z;
                 float vel = wv.y + _CFWaveP.x * _CFWaveP.x * lap / (cell * cell) * dt;
-                vel += _CFWaveP.y * clamp(hN - hO, -0.002, 0.002) / dt;   // sudden depth changes kick it
+                // sudden depth changes kick it. (124) Only sudden ones: a pool creeping, settling or drying changes its depth a
+                // little every step, and that kept a faint wave going over every pool for minutes (owner: blood "pulses", ripples
+                // back and forth, near and far). A drop or a foot changes a cell by far more than 3 um in one step
+                float dh = hN - hO;
+                dh = sign(dh) * max(abs(dh) - 3e-6, 0.0);
+                vel += _CFWaveP.y * clamp(dh, -0.002, 0.002) / dt;
                 vel *= _CFWaveP.z;
                 float w = clamp((wv.x + vel * dt) * 0.999, -0.002, 0.002);
                 return float4(w, vel, 0, 0);
@@ -674,11 +854,13 @@ Shader "Hidden/CarlFlow/Sim"
                 float w = hO + dt * (inW - outF);
 
                 int2 sr = SplatRange(p);
+                float level = sr.y > 0 ? Load(_CFBed, p).r - tex2Dlod(_CFTiles, TileTexel(TileOf(p))).z : 0;
                 float myTile = TileIndexOf(p);
                 [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
                 {
                     float froth, ox, scrub, dried;
-                    float add = SplatAmount(k, p, myTile, froth, ox, scrub, dried);
+                    float2 water;
+                    float add = SplatAmount(k, p, myTile, level, froth, ox, scrub, dried, water);
                     m.x += add * froth;
                     if (add > 0) { m.y += add * ox; w += add; }        // taking liquid out keeps the mix
                 }
@@ -707,7 +889,7 @@ Shader "Hidden/CarlFlow/Sim"
                 int R = (int)_CFAtlas.z;
                 int bs = R / blocks;
                 int2 o = (cp / blocks) * R + (cp % blocks) * bs;      // first cell of the block
-                float mx = 0, drained = 0, most = 0, mostAt = 0, deepAt = 0;
+                float mx = 0, drained = 0, most = 0, mostAt = 0, deepAt = 0, open = 0, charN = 0;
                 [loop] for (int y = 0; y < bs; y++)
                 {
                     [loop] for (int x = 0; x < bs; x++)
@@ -715,14 +897,17 @@ Shader "Hidden/CarlFlow/Sim"
                         int2 q = o + int2(x, y);
                         float bq = Load(_CFBed, q).r;
                         if (bq > WALL || bq < -WALL) continue;
-                        float hq = Load(_CFState, q).x;
+                        float4 sq = Load(_CFState, q);
+                        float hq = sq.w > 1.02 ? 0.0 : sq.x;          // (129) cooked or charred by fire it has set: nothing to pick up, tread or splash
+                        open += 1;
+                        charN += (sq.w > 1.3 && sq.y > 2e-5) ? 1.0 : 0.0;   // (130) charred crust here: carried blood rubs off on it instead of being laid red
                         if (hq > mx) { mx = hq; deepAt = y * bs + x; }
                         float dr = Load(_CFDrain, q).r;
                         drained += dr;
                         if (dr > most) { most = dr; mostAt = y * bs + x; }
                     }
                 }
-                return float4(mx, drained, mostAt, deepAt);
+                return float4(mx, drained, mostAt, deepAt + 0.9 * charN / max(open, 1.0));   // (130) a's fraction / 0.9 = share of the block charred
             }
             ENDCG
         }
@@ -753,6 +938,7 @@ Shader "Hidden/CarlFlow/Sim"
                     float bn = Load(_CFBed, q).r;
                     if (bn < -WALL || (bn < WALL && b - bn > LEDGE)) gone += Comp(fo, d);
                 }
+
                 return float4(acc + _CFSim.x * gone, 0, 0, 0);
             }
             ENDCG
@@ -828,6 +1014,8 @@ Shader "Hidden/CarlFlow/Sim"
                 float b = Load(_CFBed, p).r;
                 if (b > WALL || b < -WALL) return 0;
                 float4 s = Load(_CFState, p);
+                // (bloody rinse water leaves a faint trace wherever it runs, as it does for real)
+                if (_CFWater.x > 0.5) s.x += 0.1 * Load(_CFWaterState, p).y;
                 return float4(min((s.x + s.y) * 1000.0, 60000.0), 0, 0, 0);
             }
             ENDCG
@@ -902,7 +1090,7 @@ Shader "Hidden/CarlFlow/Sim"
             {
                 float4 s = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + i.local * _CFSrcRect.zw, 0, 0));
                 if (s.x > 0) s.z += _CFWake.x;
-                s.w = saturate(s.w + _CFWake.y);
+                s.w = max(s.w, saturate(s.w + _CFWake.y));
                 return s;
             }
             ENDCG
@@ -938,7 +1126,7 @@ Shader "Hidden/CarlFlow/Sim"
                     stain += e;
                     age += dt;
                 }
-                return float4(h, stain, age, saturate(s.w + _CFWake.y));
+                return float4(h, stain, age, max(s.w, saturate(s.w + _CFWake.y)));
             }
             ENDCG
         }
@@ -965,23 +1153,212 @@ Shader "Hidden/CarlFlow/Sim"
                 if (b > WALL || b < -WALL) return 0;
                 int2 c = (int2)floor(i.local * Rr);
                 bool wallT = _CFWake.z > 0.5;
+                // (165) as SHOW: 5 cells up and down on an upright wall
+                float2 qU = (clamp(c + int2(0, c.y > 0 ? -1 : 1), 0, (int)Rr - 1) + 0.5) / Rr;
+                bool tall = !wallT || abs(tex2Dlod(_CFSrcBed, float4(_CFSrcRect.xy + qU * _CFSrcRect.zw, 0, 0)).r - b) > 0.5 * _CFSim.z;
                 const float bw5[5] = { 1, 4, 6, 4, 1 };
-                const float bw3[5] = { 0, 1, 2, 1, 0 };
+                const float bw3[5] = { 0, 4, 8, 4, 0 };
                 float2 sum = 0;
                 [unroll] for (int dz = -2; dz <= 2; dz++)
                 {
                     [unroll] for (int dx = -2; dx <= 2; dx++)
                     {
-                        float w = wallT ? bw3[dx + 2] * bw3[dz + 2] : bw5[dx + 2] * bw5[dz + 2];
+                        float w = (wallT ? bw3[dx + 2] : bw5[dx + 2]) * (tall ? bw5[dz + 2] : bw3[dz + 2]);
                         if (w <= 0) continue;
                         float2 q = (clamp(c + int2(dx, dz), 0, (int)Rr - 1) + 0.5) / Rr;
+                        if (!wallT && abs(tex2Dlod(_CFSrcBed, float4(_CFSrcRect.xy + q * _CFSrcRect.zw, 0, 0)).r - b) > LEDGE) continue;
                         float2 now = tex2Dlod(_CFSrc2, float4(q, 0, 0)).xy;
                         float2 was = tex2Dlod(_CFSrc, float4(_CFSrcRect.xy + q * _CFSrcRect.zw, 0, 0)).xy;
                         sum += w * (now - was);
                     }
                 }
                 float2 old = tex2Dlod(_CFSrc3, float4(uvP, 0, 0)).xy;
-                return float4(max(old + sum / (wallT ? 16.0 : 256.0), 0.0), 0, 0);
+                return float4(max(old + sum / 256.0, 0.0), 0, 0);
+            }
+            ENDCG
+        }
+
+        // 20 is at the end: DOZESKIN.
+        // 18: WATER FLUX (0.6.4) -------------------------------------------------------
+        //    Rinse water's outflow. It runs the faster the deeper it is (a thin film barely moves),
+        //    over floor and blood alike, and holds together a little at a dry edge, more in some
+        //    spots than others, so puddles get wandering outlines and walls get rivulets.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float b = Load(_CFBed, p).r;
+                float w = Load(_CFWaterState, p).x;
+                if (w <= 1e-7 || b > WALL || b < -WALL) return 0;
+                float H = b + Load(_CFState, p).x + w;
+                float4 fo = Load(_CFWaterFlux, p);
+                bool onWall = TileIsWall(p);
+                float cell = _CFSim.z, dt = _CFSim.x;
+                float thin = saturate(w / 0.0008);
+                // m of depth a second for each m the surface drops (capped: it must settle, not ring)
+                float k = min(_CFWater.y * thin * thin * w / (cell * cell), 0.9 / dt) * (1.0 - _CFWater.w);
+
+                float f[4];
+                float4 pushable = 0;
+                [unroll] for (int d = 0; d < 4; d++)
+                {
+                    f[d] = 0;
+                    int2 q;
+                    if (!Nb(p, d, q)) continue;                    // no tile there (yet): a wall
+                    float bn = Load(_CFBed, q).r;
+                    if (bn > WALL) continue;
+                    bool drop = bn < -WALL;
+                    if (onWall && drop && d == 3) continue;        // never upwards off a wall
+                    if (d == 0) pushable.x = 1; else if (d == 1) pushable.y = 1; else if (d == 2) pushable.z = 1; else pushable.w = 1;
+                    float wq = Load(_CFWaterState, q).x;
+                    float dH = drop ? w : H - (bn + Load(_CFState, q).x + wq);
+                    if (!drop && wq < 1e-5)
+                    {
+                        float n = onWall ? frac(sin(dot(floor(float2(q) / 3.0), float2(12.9898, 78.233))) * 43758.5453)
+                                         : CNoise(CellWorld(q) / 0.045);
+                        float hold = _CFWater.z * lerp(0.4, 1.7, n) * (onWall ? 0.2 : 1.0);
+                        if ((onWall ? min(dH, w) : dH) < hold) continue;
+                    }
+                    f[d] = max(0, Comp(fo, d) * _CFWater.w + k * dH);
+                }
+                float4 F = float4(f[0], f[1], f[2], f[3]);
+                if (!onWall) F += PushFlux(p, b, w, 1.0) * pushable;
+
+                float tot = (F.x + F.y + F.z + F.w) * dt;
+                if (tot > w) F *= w / tot;                         // never move more than is there
+                return F;
+            }
+            ENDCG
+        }
+
+        // 19: WATER HEIGHT (0.6.4) -----------------------------------------------------
+        //    The water after this step: x = depth, y = the blood in it (m), which only colours it:
+        //    it fades as it thins out, and both dry away to nothing. It pours straight down over
+        //    steps and edges onto lower floor (blood is taken off there instead, see DRAIN).
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float b = Load(_CFBed, p).r;
+                if (b > WALL || b < -WALL) return 0;
+                float2 a = Load(_CFWaterState, p).xy;
+                float dt = _CFSim.x;
+                float4 fo = Load(_CFWaterFlux, p);
+                float2 inF = 0;
+                [unroll] for (int d = 0; d < 4; d++)
+                {
+                    int2 q;
+                    if (!Nb(p, d, q)) continue;
+                    float fl = Comp(Load(_CFWaterFlux, q), Opp(d));
+                    if (fl <= 0) continue;
+                    float2 aq = Load(_CFWaterState, q).xy;
+                    inF += fl * float2(1.0, aq.y / max(aq.x, 1e-7));
+                }
+                float outF = fo.x + fo.y + fo.z + fo.w;
+                float w = max(0, a.x + dt * (inF.x - outF));
+                float inIt = max(0, a.y + dt * (inF.y - outF * a.y / max(a.x, 1e-7)));
+
+                float2 landed = 0;
+                float taken = 0;                                   // the mop and splashes take water too
+                int2 sr = SplatRange(p);
+                float level = sr.y > 0 ? Load(_CFBed, p).r - tex2Dlod(_CFTiles, TileTexel(TileOf(p))).z : 0;
+                float myTile = TileIndexOf(p);
+                [loop] for (int k = sr.x; k < sr.x + sr.y; k++)
+                {
+                    float froth, ox, scrub, dried;
+                    float2 water;
+                    taken += min(0, SplatAmount(k, p, myTile, level, froth, ox, scrub, dried, water));
+                    landed += water;
+                }
+                if (w + landed.x <= 1e-7) return 0;
+                float2 off = Washed(Load(_CFState, p).xy, a.x, a.y, landed.x, dt);
+                w += landed.x;
+                inIt = (inIt + landed.y + off.x + off.y) * _CFWaterDry.z;
+
+                float left = w + taken;
+                left -= dt * (_CFWaterDry.x + left * _CFWaterDry.y);
+                if (left < 2e-6) return 0;
+                return float4(left, min(inIt * left / w, 0.01), 0, 0);
+            }
+            ENDCG
+        }
+
+        // 20: DOZESKIN (0.6.4) ---------------------------------------------------------
+        //    The clot skin of a tile that sleeps (no flow, nothing moving through it): what it grew in
+        //    the _CFWake.x seconds its state (_CFState, just caught up) went on.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 _CFWake;
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float b = Load(_CFBed, p).r;
+                if (b > WALL || b < -WALL || _CFSkinP.z <= 0) return 0;
+                float4 s = Load(_CFState, p);
+                if (s.x < 2e-5) return 0;
+                return float4(saturate(Load(_CFSkin, p).r + clamp(s.z - _CFSkinP.x, 0.0, _CFWake.x) / max(_CFSkinP.y, 1.0)), 0, 0, 0);
+            }
+            ENDCG
+        }
+        // 21: SOAK (128) -------------------------------------------------------------
+        // Floors that soak blood up (CarlFlowSoak.cginc): liquid goes into the floor (the stain, as much as it holds, as fast as it takes it),
+        // and what it holds wicks on through it while fresh: carpet every way, planks along their seams, plywood along its grain, tiles along
+        // the grout. Its own pass after HEIGHT (in HEIGHT even the soaking in alone crashed FXC); state in, state out.
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.5
+            float4 frag(v2f i) : SV_Target
+            {
+                int2 p = Pix(i.uv);
+                float4 s = Load(_CFState, p);
+                float b = Load(_CFBed, p).r;
+                [branch] if (b > WALL || b < -WALL || TileIsWall(p)) return s;
+                float2 cs = CellWorld(p);
+                float kind = SoakAt(float3(cs.x, b, cs.y));
+                [branch] if (kind < 0.5) return s;
+                float wide = _CFSim.z * 0.56;
+                float4 sp = SoakP(kind, cs, wide);
+                float take = min(s.x, min(max(sp.y - s.y, 0.0), sp.x * _CFSim.x));
+                float4 s0 = s;
+                s.x -= take;
+                s.y += take;
+                float freshP = 1.0 - smoothstep(0.3, 0.9, s.w);
+                float flow = 0, flowL = 0;
+                // (129) grout and plank seams draw the LIQUID along them too (capillary: no edge hold, no yield), so blood runs out along the lines
+                float lineK = (SoakIs(kind, 2) + SoakIs(kind, 5)) * 60.0 * _CFSim.x / (_CFSim.z * _CFSim.z);
+                [unroll] for (int d = 0; d < 4; d++)
+                {
+                    int2 q = p;
+                    float ok = Nb(p, d, q) ? 1.0 : 0.0;
+                    ok *= Asleep(p, d) ? 0.0 : 1.0;                        // (a sleeping one isn't drawn: it would gain nothing)
+                    float2 dir = float2(DirOf(d));
+                    float4 sq = Load(_CFState, q);
+                    float bq = Load(_CFBed, q).r;
+                    float4 pq = SoakP(kind, cs + dir * _CFSim.z, wide);
+                    float dd = min(dot(sp.zw, abs(dir)), dot(pq.zw, abs(dir))) * min(freshP, 1.0 - smoothstep(0.3, 0.9, sq.w));
+                    flow += ok * step(abs(bq - b), 0.01) * dd * (sq.y - s0.y);   // the same both ways (both from the state before this pass)
+                    flowL += ok * step(abs(bq - b), 0.004) * min(dd * lineK, 0.2) * (sq.x - s0.x);
+                }
+                s.y = max(s.y + flow * _CFSim.x / (_CFSim.z * _CFSim.z), 0.0);
+                s.x = max(s.x + flowL, 0.0);
+                return s;
             }
             ENDCG
         }

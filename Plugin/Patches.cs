@@ -48,12 +48,16 @@ internal static class Patches
     private static FlowCore core;
 
     [HarmonyPatch(typeof(LabEffects), "LateUpdate")]
-    [HarmonyPostfix]
-    private static void EffectsLateUpdatePostfix()
+    // A finalizer, not a postfix: it runs when the game's own code failed, too. (A postfix then doesn't: the whole mod
+    // stood still, and what was flying hung in the air, until that body was deleted.)
+    [HarmonyFinalizer]
+    private static Exception EffectsLateUpdateFinalizer(LabEffects __instance, Exception __exception)
     {
         core ??= new FlowCore();
+        if (__exception != null) FlowCore.GameFailed(__instance, __exception);
         core.Update();
         core.LateUpdate();
+        return null;
     }
 
     // The game's "clear blood" wipes its pools; wipe ours too.

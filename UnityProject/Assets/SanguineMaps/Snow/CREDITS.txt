@@ -1,0 +1,12 @@
+﻿Sanguine snow map (Slay Bells): source art, all CC0 (public domain)
+
+Shared with the slaughterhouse and gas station maps (fetched by their scripts):
+ambientCG Asphalt031 https://ambientcg.com/view?id=Asphalt031
+ambientCG Bricks105 https://ambientcg.com/view?id=Bricks105
+ambientCG Concrete046 https://ambientcg.com/view?id=Concrete046
+ambientCG Metal009 https://ambientcg.com/view?id=Metal009
+ambientCG Tiles140 https://ambientcg.com/view?id=Tiles140
+
+Made in code (MapTexSnow.cs): BoardsV, Carpet, Fir, Floor, Ice, Knit, Linen, Log, Oak, Plaid, Roller, Rug, Snow, Stone, WallTile, Wrap.
+Signs, wrapping papers, pictures: drawn by tools/maps/snow-signs.ps1 (Hollowpine and everybody named there are made up).
+Token (Femtanyl's character): made of shapes in MapToken.cs.

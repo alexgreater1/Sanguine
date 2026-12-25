@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -25,7 +28,7 @@ internal sealed partial class FlowCore
 
     private void CollectCeilingDrips(float interval)
     {
-        if (!Settings.CeilingBlood.Value || coverage == null || deepCell == null) return;
+        if (!Settings.Blood(Settings.CeilingBlood) || coverage == null || deepCell == null) return;
         int size = T * CoverBlocks;
         hangFor ??= new float[size * size];
         hangNeed ??= new float[size * size];

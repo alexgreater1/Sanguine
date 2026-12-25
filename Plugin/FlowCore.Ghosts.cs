@@ -4,6 +4,9 @@ using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -28,15 +31,31 @@ internal sealed partial class FlowCore
     {
         public int Slot;
         public bool IsWall;
-        public Vector3 Origin, N, Lo, Hi;
-        public GameObject Go;
-        public MeshRenderer Mr;
-        public MeshFilter Mf;
-        public Mesh Mesh;
-        public bool Shown;                                      // luminol glow on
+        public Vector3 Origin, N, U, V;
+        public Vector3[] P;                                     // its surface (world): four corners a quad
+        public Vector2[] Uv;                                    // .. places in the ghost atlas
         public bool Stained;                                    // its stain on show (off after the game's clear-blood key)
+        public GhostGroup In;
     }
 
+    // (0.6.4) ghosts near one another are drawn as one mesh: up to 1024 of them one by one took the
+    // processor 1.9 ms a frame (768 on an i9), together 0.3
+    private sealed class GhostGroup
+    {
+        public (int, int, int) Key;
+        public readonly List<Ghost> Of = new();
+        public GameObject Go;
+        public MeshRenderer Mr;
+        public Mesh Mesh;
+        public Vector3 Lo, Hi;
+        public bool Dirty, Glows;                               // Glows: luminol was sprayed near it
+        public int Mats = -1;
+    }
+    private const int GhostsInGroup = 32;
+    private readonly Dictionary<(int, int, int), List<GhostGroup>> ghostGroups = new();
+    private readonly List<GhostGroup> ghostDirty = new();
+    private readonly Stack<GhostGroup> ghostGroupPool = new();
+    private int ghostGroupCount;
     private Material ghostMat, stainMat;
     private Il2CppReferenceArray<Material> ghostStainOnly, ghostStainAndGlow, ghostGlowOnly;
     private RenderTexture ghostTraceRT;
@@ -44,13 +63,9 @@ internal sealed partial class FlowCore
     private int ghostPerRow, ghostCap;
     private readonly List<Ghost> ghosts = new();                 // oldest first
     private readonly Stack<int> ghostFree = new();
-    private readonly Stack<Ghost> ghostPool = new();             // objects and meshes to reuse
     private readonly List<(int idx, int slot, bool stained)> restoreOps = new();
     private bool ghostsBroken, ghostBoxDirty;
     private int ghostsMade, ghostsRevived, ghostsShown;
-    private Vector3[] gVerts;
-    private Vector2[] gUv, gUv2;
-    private int[] gTris;
 
     private const int PassCopyRect = 12, PassStainOut = 13, PassStainIn = 14;
 
@@ -125,8 +140,8 @@ internal sealed partial class FlowCore
         {
             int slot;
             Ghost g;
-            if (ghostFree.Count > 0) { slot = ghostFree.Pop(); g = ghostPool.Count > 0 ? ghostPool.Pop() : null; }
-            else if (ghosts.Count > 0) { g = ghosts[0]; ghosts.RemoveAt(0); slot = g.Slot; }   // the oldest goes
+            if (ghostFree.Count > 0) { slot = ghostFree.Pop(); g = new Ghost(); }
+            else if (ghosts.Count > 0) { g = ghosts[0]; ghosts.RemoveAt(0); slot = g.Slot; LeaveGroup(g); }   // the oldest goes
             else return;
 
             // its trace, into the ghost atlas
@@ -140,24 +155,15 @@ internal sealed partial class FlowCore
             DrawQuads(ghostTraceRT, PassStainOut, GhostRect(slot), UnitRect);
             RenderTexture.active = prev;
 
-            g ??= NewGhostObject();
             g.Slot = slot;
             g.IsWall = t.IsWall;
             g.Origin = t.IsWall ? t.Origin : new Vector3(t.X0, t.BaseY, t.Z0);
             g.N = t.N;
-            FillGhostMesh(g.Mesh, t);
-            g.Go.transform.position = g.Origin;
-            g.Go.transform.rotation = t.IsWall ? BasisRotation(t.U, t.N, t.V) : NoRotation();
-            mpb.Clear();
-            mpb.SetVector(Id("_TileRect"), GhostRect(slot));
-            g.Mr.SetPropertyBlock(mpb);
-            // a box round it, to switch it on near sprayed luminol
-            Vector3 a = g.Origin, b = g.Origin + t.U * S + t.V * S;
-            g.Lo = new Vector3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), Math.Min(a.z, b.z)) - new Vector3(0.5f, 0.6f, 0.5f);
-            g.Hi = new Vector3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z)) + new Vector3(0.5f, 0.6f, 0.5f);
-            g.Shown = false;
+            g.U = t.U;
+            g.V = t.V;
             g.Stained = stained;
-            ApplyGhostLook(g);                                     // the stain shows always; the glow only near luminol
+            GhostSurface(g, t);
+            JoinGroup(g);
             ghosts.Add(g);
             ghostsMade++;
             ghostBoxDirty = true;
@@ -169,9 +175,106 @@ internal sealed partial class FlowCore
         }
     }
 
-    private Ghost NewGhostObject()
+    // The tile's surface as quads (four points each): a level one (nearly all floors) as one, else split in four, and those again,
+    // wherever the ground isn't level within 4 mm, down to a sixteenth of the patch; the ones over a gap or a step aren't there.
+    // (158: it was a 16 x 16 grid as soon as one place wasn't level: a thousand old stains round a track bed were half a million
+    // triangles, 4 ms a frame.)
+    private readonly List<Vector3> gsP = new();
+    private readonly List<Vector2> gsUv = new();
+    private void GhostSurface(Ghost g, Tile t)
     {
-        var go = new GameObject("CarlFlowGhost");
+        Vector4 rect = GhostRect(g.Slot);
+        float hp = 0.5f / (ghostPerRow * R);
+        Vector3 up = t.IsWall ? t.N : new Vector3(0f, 1f, 0f), u = t.IsWall ? t.U : new Vector3(1f, 0f, 0f), v = t.IsWall ? t.V : new Vector3(0f, 0f, 1f);
+        gsP.Clear();
+        gsUv.Clear();
+        float High(int c) => t.IsWall ? t.Off[c] : t.Off[c] - t.BaseY;
+        Part(0, 0, R);
+        g.P = gsP.ToArray();
+        g.Uv = gsUv.ToArray();
+
+        void Part(int x0, int z0, int size)
+        {
+            int x1 = x0 + size, z1 = z0 + size, step = size >= 64 ? 2 : 1;
+            float lo = float.MaxValue, hi = float.MinValue;
+            bool all = true, some = false;
+            for (int z = z0; z < z1; z += step)
+                for (int x = x0 + (step == 2 ? z / 2 & 1 : 0); x < x1; x += step)
+                {
+                    int c = z * R + x;
+                    if (MathF.Abs(t.Bed[c]) >= 500f) { all = false; continue; }
+                    some = true;
+                    float h = High(c);
+                    if (h < lo) lo = h;
+                    if (h > hi) hi = h;
+                }
+            if (!some) return;
+            bool least = size <= R / GhostGrid;
+            if (all && hi - lo <= 0.004f || least)
+            {
+                if (hi - lo > 0.06f) return;                         // a step inside it: not drawn across
+                float a = hi, b = hi, d = hi, e = hi;
+                if (hi - lo > 0.004f && all)
+                {
+                    // (a slope: its corners at their own heights)
+                    a = High(z0 * R + x0); b = High(z0 * R + x1 - 1); d = High((z1 - 1) * R + x0); e = High((z1 - 1) * R + x1 - 1);
+                }
+                Add(x0, z0, a); Add(x1, z0, b); Add(x0, z1, d); Add(x1, z1, e);
+                return;
+            }
+            int half = size / 2;
+            Part(x0, z0, half);
+            Part(x0 + half, z0, half);
+            Part(x0, z0 + half, half);
+            Part(x0 + half, z0 + half, half);
+        }
+        void Add(int x, int z, float h)
+        {
+            float fx = (float)x / R, fz = (float)z / R;
+            gsP.Add(g.Origin + u * (fx * S) + v * (fz * S) + up * (h + 0.002f));
+            gsUv.Add(new Vector2(rect.x + hp + fx * (rect.z - 2f * hp), rect.y + hp + fz * (rect.w - 2f * hp)));
+        }
+    }
+    // ---- groups
+
+    private void JoinGroup(Ghost g)
+    {
+        Vector3 c = g.Origin + (g.U + g.V) * (S * 0.5f);
+        var key = ((int)MathF.Floor(c.x / 8f), (int)MathF.Floor(c.y / 5f), (int)MathF.Floor(c.z / 8f));
+        if (!ghostGroups.TryGetValue(key, out var list)) ghostGroups[key] = list = new List<GhostGroup>();
+        GhostGroup into = null;
+        foreach (var q in list) if (q.Of.Count < GhostsInGroup) { into = q; break; }
+        if (into == null)
+        {
+            into = ghostGroupPool.Count > 0 ? ghostGroupPool.Pop() : NewGhostGroup();
+            into.Key = key;
+            into.Glows = false;
+            list.Add(into);
+            ghostGroupCount++;
+        }
+        into.Of.Add(g);
+        g.In = into;
+        GroupChanged(into);
+    }
+
+    private void LeaveGroup(Ghost g)
+    {
+        if (g.In == null) return;
+        g.In.Of.Remove(g);
+        GroupChanged(g.In);
+        g.In = null;
+    }
+
+    private void GroupChanged(GhostGroup q)
+    {
+        if (q.Dirty) return;
+        q.Dirty = true;
+        ghostDirty.Add(q);
+    }
+
+    private GhostGroup NewGhostGroup()
+    {
+        var go = new GameObject("CarlFlowGhosts");
         go.transform.SetParent(ghostRoot.transform, false);
         var mf = new MeshFilter(go.AddComponent(Il2CppType.Of<MeshFilter>()).Pointer);
         var mr = new MeshRenderer(go.AddComponent(Il2CppType.Of<MeshRenderer>()).Pointer);
@@ -183,57 +286,92 @@ internal sealed partial class FlowCore
         var m = new Mesh { hideFlags = HideFlags.HideAndDontSave };
         mf.sharedMesh = m;
         go.SetActive(false);
-        return new Ghost { Go = go, Mr = mr, Mf = mf, Mesh = m };
+        return new GhostGroup { Go = go, Mr = mr, Mesh = m };
     }
 
-    // the tile's surface on a 17 x 17 grid (local y = height: floors over BaseY, walls out of the
-    // plane); uv2.x = 0 at points over a gap or beside a step, whose triangles are clipped
-    private void FillGhostMesh(Mesh m, Tile t)
+    private Vector3[] ggP;
+    private Vector2[] ggUv, ggFlag;
+    private int[] ggTri;
+
+    // the groups something joined or left since: their meshes made again (once a frame, before it is drawn)
+    private void RebuildGhostGroups()
     {
-        int n = GhostGrid + 1;
-        if (gVerts == null)
+        if (ghostDirty.Count == 0) return;
+        foreach (var q in ghostDirty)
         {
-            gVerts = new Vector3[n * n];
-            gUv = new Vector2[n * n];
-            gUv2 = new Vector2[n * n];
-            gTris = new int[GhostGrid * GhostGrid * 6];
-            int k = 0;
-            for (int z = 0; z < GhostGrid; z++)
-                for (int x = 0; x < GhostGrid; x++)
-                {
-                    int i = z * n + x;
-                    gTris[k++] = i; gTris[k++] = i + n; gTris[k++] = i + 1;
-                    gTris[k++] = i + 1; gTris[k++] = i + n; gTris[k++] = i + n + 1;
-                }
+            q.Dirty = false;
+            try { RebuildGhostGroup(q); }
+            catch (Exception e)
+            {
+                ghostsBroken = true;
+                Plugin.L.LogWarning($"Sanguine: old stains stopped being kept: {e.Message}");
+                break;
+            }
         }
-        float lo = float.MaxValue, hi = float.MinValue;
-        for (int z = 0; z < n; z++)
-            for (int x = 0; x < n; x++)
+        ghostDirty.Clear();
+    }
+
+    private void RebuildGhostGroup(GhostGroup q)
+    {
+        if (q.Of.Count == 0)
+        {
+            q.Go.SetActive(false);
+            if (ghostGroups.TryGetValue(q.Key, out var list) && list.Remove(q))
             {
-                int i = z * n + x;
-                int cx = Math.Min(R - 1, x * R / GhostGrid), cz = Math.Min(R - 1, z * R / GhostGrid);
-                int c = cz * R + cx;
-                bool open = MathF.Abs(t.Bed[c]) < 500f;
-                float h = open ? (t.IsWall ? t.Off[c] : t.Off[c] - t.BaseY) : 0f;
-                gVerts[i] = new Vector3(x * S / GhostGrid, h + 0.002f, z * S / GhostGrid);
-                gUv[i] = new Vector2((float)x / GhostGrid, (float)z / GhostGrid);
-                gUv2[i] = new Vector2(open ? 1f : 0f, 0f);
-                if (open) { lo = Math.Min(lo, h); hi = Math.Max(hi, h); }
+                ghostGroupCount--;
+                ghostGroupPool.Push(q);
+                if (list.Count == 0) ghostGroups.Remove(q.Key);
             }
-        // a step between neighbouring points: neither side draws across it
-        for (int z = 0; z < n; z++)
-            for (int x = 0; x < n; x++)
+            return;
+        }
+        int nv = 0, nt = 0;
+        foreach (var g in q.Of) { nv += g.P.Length; nt += g.P.Length / 4 * 6; }
+        if (nv == 0) { q.Mesh.Clear(); q.Go.SetActive(false); q.Lo = q.Hi = q.Of[0].Origin; return; }
+        // (exactly sized: a mesh takes whole arrays; kept only if the size is the same as last time)
+        if (ggP == null || ggP.Length != nv) { ggP = new Vector3[nv]; ggUv = new Vector2[nv]; ggFlag = new Vector2[nv]; }
+        if (ggTri == null || ggTri.Length != nt) ggTri = new int[nt];
+        Vector3 lo = new(1e9f, 1e9f, 1e9f), hi = new(-1e9f, -1e9f, -1e9f);
+        int v = 0, k = 0;
+        foreach (var g in q.Of)
+        {
+            for (int i = 0; i < g.P.Length; i++)
             {
-                int i = z * n + x;
-                if (x + 1 < n && MathF.Abs(gVerts[i].y - gVerts[i + 1].y) > 0.06f) { gUv2[i] = default; gUv2[i + 1] = default; }
-                if (z + 1 < n && MathF.Abs(gVerts[i].y - gVerts[i + n].y) > 0.06f) { gUv2[i] = default; gUv2[i + n] = default; }
+                var p = g.P[i];
+                ggP[v + i] = p;
+                ggUv[v + i] = g.Uv[i];
+                ggFlag[v + i] = new Vector2(1f, g.Stained ? 1f : 0f);
+                if (p.x < lo.x) lo.x = p.x; if (p.y < lo.y) lo.y = p.y; if (p.z < lo.z) lo.z = p.z;
+                if (p.x > hi.x) hi.x = p.x; if (p.y > hi.y) hi.y = p.y; if (p.z > hi.z) hi.z = p.z;
             }
-        if (lo > hi) { lo = 0f; hi = 0f; }
-        m.vertices = gVerts;
-        m.uv = gUv;
-        m.uv2 = gUv2;
-        m.triangles = gTris;
-        m.bounds = new Bounds(new Vector3(S / 2, (lo + hi) / 2, S / 2), new Vector3(S, hi - lo + 0.1f, S));
+            for (int i = v; i < v + g.P.Length; i += 4)
+            {
+                ggTri[k++] = i; ggTri[k++] = i + 2; ggTri[k++] = i + 1;
+                ggTri[k++] = i + 1; ggTri[k++] = i + 2; ggTri[k++] = i + 3;
+            }
+            v += g.P.Length;
+        }
+        q.Lo = lo;
+        q.Hi = hi;
+        q.Mesh.Clear();
+        q.Mesh.vertices = ggP.Il();
+        q.Mesh.uv = ggUv.Il();
+        q.Mesh.uv2 = ggFlag.Il();
+        q.Mesh.triangles = ggTri;
+        q.Mesh.bounds = new Bounds((lo + hi) * 0.5f, hi - lo + new Vector3(0.1f, 0.1f, 0.1f));
+        GroupLook(q);
+    }
+
+    // its stains (if any is kept and the shader loaded) and/or the luminol glow (near sprayed luminol)
+    private void GroupLook(GhostGroup q)
+    {
+        bool stain = false;
+        if (ghostStainOnly != null) foreach (var g in q.Of) stain |= g.Stained;
+        bool glow = q.Glows && ghostMat != null;
+        int want = (stain ? 1 : 0) | (glow ? 2 : 0);
+        if (want == 0) { q.Go.SetActive(false); return; }
+        var mats = want == 3 ? ghostStainAndGlow : want == 1 ? ghostStainOnly : ghostGlowOnly;
+        if (mats != null && q.Mats != want) { q.Mr.sharedMaterials = mats; q.Mats = want; }
+        q.Go.SetActive(true);
     }
 
     // a tile is being made again where a ghost lies: it takes the trace back (after its clear)
@@ -250,9 +388,7 @@ internal sealed partial class FlowCore
                 : MathF.Abs(g.Origin.x - o.x) < 0.05f && MathF.Abs(g.Origin.z - o.z) < 0.05f && MathF.Abs(g.Origin.y - o.y) < 0.9f;
             if (!same) continue;
             ghosts.RemoveAt(i);
-            g.Go.SetActive(false);
-            g.Shown = false;
-            ghostPool.Push(g);
+            LeaveGroup(g);
             restoreOps.Add((t.Index, g.Slot, g.Stained));                  // its slot is freed once copied back
             ghostsRevived++;
             return;
@@ -282,43 +418,20 @@ internal sealed partial class FlowCore
         restoreOps.Clear();
     }
 
-    // switched on only near sprayed luminol (UpdateLuminol)
+    // the glow is switched on only near sprayed luminol (UpdateLuminol)
     private void ShowGhosts(bool any, Vector3 lo, Vector3 hi)
     {
-        if (ghosts.Count == 0) return;
-        if (!any)
-        {
-            if (ghostsShown == 0) return;
-            foreach (var g in ghosts) if (g.Shown) SetGhostGlow(g, false);
-            ghostsShown = 0;
-            return;
-        }
-        if (!ghostBoxDirty) return;
+        if (ghosts.Count == 0 || (!any && ghostsShown == 0) || (any && !ghostBoxDirty)) return;
         ghostBoxDirty = false;
         ghostsShown = 0;
-        foreach (var g in ghosts)
-        {
-            bool on = g.Lo.x < hi.x && g.Hi.x > lo.x && g.Lo.y < hi.y && g.Hi.y > lo.y && g.Lo.z < hi.z && g.Hi.z > lo.z;
-            if (on != g.Shown) SetGhostGlow(g, on);
-            if (on) ghostsShown++;
-        }
-    }
-
-    private void SetGhostGlow(Ghost g, bool on)
-    {
-        g.Shown = on;
-        ApplyGhostLook(g);
-    }
-
-    // its stain (if kept and the shader loaded) and/or luminol glow (near sprayed luminol)
-    private void ApplyGhostLook(Ghost g)
-    {
-        bool stain = g.Stained && ghostStainOnly != null;
-        bool glow = g.Shown && ghostMat != null;
-        if (!stain && !glow) { g.Go.SetActive(false); return; }
-        var mats = stain && glow ? ghostStainAndGlow : stain ? ghostStainOnly : ghostGlowOnly;
-        if (mats != null) g.Mr.sharedMaterials = mats;
-        g.Go.SetActive(true);
+        foreach (var list in ghostGroups.Values)
+            foreach (var q in list)
+            {
+                if (q.Dirty) { ghostBoxDirty = true; continue; }        // (its box isn't known yet)
+                bool on = any && q.Lo.x - 0.5f < hi.x && q.Hi.x + 0.5f > lo.x && q.Lo.y - 0.5f < hi.y && q.Hi.y + 0.5f > lo.y && q.Lo.z - 0.5f < hi.z && q.Hi.z + 0.5f > lo.z;
+                if (on != q.Glows) { q.Glows = on; GroupLook(q); }
+                if (on) ghostsShown += q.Of.Count;
+            }
     }
 
     // the game's clear-blood key: the stains go, luminol still finds them (ClearBlood)
@@ -328,18 +441,23 @@ internal sealed partial class FlowCore
         {
             if (!g.Stained) continue;
             g.Stained = false;
-            try { ApplyGhostLook(g); } catch { }
+            if (g.In != null) GroupChanged(g.In);
         }
     }
 
     private void ClearGhosts()
     {
-        foreach (var g in ghosts)
-        {
-            try { g.Go.SetActive(false); } catch { }
-            g.Shown = false;
-            ghostPool.Push(g);
-        }
+        foreach (var list in ghostGroups.Values)
+            foreach (var q in list)
+            {
+                q.Of.Clear();
+                q.Dirty = false;
+                try { q.Go.SetActive(false); } catch { }
+                ghostGroupPool.Push(q);
+            }
+        ghostGroups.Clear();
+        ghostDirty.Clear();
+        ghostGroupCount = 0;
         ghosts.Clear();
         restoreOps.Clear();
         ghostFree.Clear();
@@ -356,5 +474,5 @@ internal sealed partial class FlowCore
     }
 
     private string GhostStatus() =>
-        ghostTraceRT == null ? "ghost patches none yet" : $"ghost patches (old blood kept as stains{(ghostStainOnly == null ? ", NOT: no stain shader" : "")}) {ghosts.Count}/{ghostCap} (made {ghostsMade}, taken back {ghostsRevived}, shown {ghostsShown})";
+        ghostTraceRT == null ? "ghost patches none yet" : $"ghost patches (old blood kept as stains{(ghostStainOnly == null ? ", NOT: no stain shader" : "")}) {ghosts.Count}/{ghostCap} (made {ghostsMade}, taken back {ghostsRevived}, shown {ghostsShown}, drawn as {ghostGroupCount} meshes)";
 }

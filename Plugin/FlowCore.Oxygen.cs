@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -20,6 +23,8 @@ internal sealed partial class FlowCore
     private readonly int[] oxNext = new int[MaxOxPoints];
     private readonly Vector4[] oxPts = new Vector4[MaxOxPoints];
     private readonly float[] oxSpeed = new float[MaxOxPoints];      // each drop's speed (m/s): how hard it lands
+    private readonly Vector3[] oxVel = new Vector3[MaxOxPoints];    // (124) and which way: an arterial drop leaves a mark drawn out that way
+    private readonly bool[] oxSpurt = new bool[MaxOxPoints];
     private int oxCount;
     private const int MaxOxPoints = 2048;
     private const float OxCell = 0.3f;
@@ -53,7 +58,7 @@ internal sealed partial class FlowCore
 
     // every drop in the air goes in the grid: its oxygen (for the tint) and its speed (for how
     // hard it lands: drops falling from high up splatter, see Spatter / LayGameSplat)
-    private void OxAdd(Vector3 p, float sat, float speed)
+    private void OxAdd(Vector3 p, float sat, float speed, Vector3 vel = default, bool spurt = false)
     {
         if (sat < satMin) satMin = sat;
         if (sat > satMax) satMax = sat;
@@ -63,6 +68,8 @@ internal sealed partial class FlowCore
         long k = OxKey((int)MathF.Floor(p.x / OxCell), (int)MathF.Floor(p.y / OxCell), (int)MathF.Floor(p.z / OxCell));
         oxPts[oxCount] = new Vector4(p.x, p.y, p.z, ox);
         oxSpeed[oxCount] = float.IsNaN(speed) ? 0f : speed;
+        oxVel[oxCount] = vel;
+        oxSpurt[oxCount] = spurt;
         oxNext[oxCount] = oxHead.TryGetValue(k, out int h) ? h : -1;
         oxHead[k] = oxCount;
         oxCount++;
@@ -114,6 +121,23 @@ internal sealed partial class FlowCore
         return v;
     }
 
+    // (124) the same, with the way it was going and whether it was a spurt (a jet from a wound)
+    private float ImpactVelAt(Vector3 p, out Vector3 vel, out bool spurt)
+    {
+        vel = default;
+        spurt = false;
+        int i = NearestAirDrop(p);
+        if (i < 0) return 0f;
+        var q = oxPts[i];
+        float v = oxSpeed[i];
+        float ex = q.x - p.x, ey = q.y - p.y, ez = q.z - p.z;
+        float reach = Math.Min(0.35f, 0.03f + v * 0.05f);
+        if (ey < -0.03f || ex * ex + ey * ey + ez * ez > reach * reach) return 0f;
+        vel = oxVel[i];
+        spurt = oxSpurt[i];
+        return v;
+    }
+
     // only when the flying drops aren't drawn by Sanguine (then the drawing loop fills the grid)
     private void CollectOx(BloodDroplets bd)
     {
@@ -125,7 +149,7 @@ internal sealed partial class FlowCore
         {
             var d = arr[i];
             var v = d.V;
-            OxAdd(d.P, d.Sat, MathF.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+            OxAdd(d.P, d.Sat, MathF.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z), v, d.Kind == BloodDroplets.Kind.Spurt);
         }
     }
 

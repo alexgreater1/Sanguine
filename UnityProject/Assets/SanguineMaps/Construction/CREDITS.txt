@@ -1,0 +1,41 @@
+﻿Sanguine building site map (Hard Hat Area): source art, all CC0 (public domain)
+
+Shared with the slaughterhouse and gas station maps (fetched by their scripts):
+ambientCG Asphalt031 https://ambientcg.com/view?id=Asphalt031
+ambientCG Asphalt033 https://ambientcg.com/view?id=Asphalt033
+ambientCG Bricks105 https://ambientcg.com/view?id=Bricks105
+ambientCG Concrete034 https://ambientcg.com/view?id=Concrete034
+ambientCG Concrete036 https://ambientcg.com/view?id=Concrete036
+ambientCG Concrete046 https://ambientcg.com/view?id=Concrete046
+ambientCG CorrugatedSteel005 https://ambientcg.com/view?id=CorrugatedSteel005
+ambientCG Gravel043 https://ambientcg.com/view?id=Gravel043
+ambientCG Ground037 https://ambientcg.com/view?id=Ground037
+ambientCG Metal009 https://ambientcg.com/view?id=Metal009
+ambientCG Metal049B https://ambientcg.com/view?id=Metal049B
+ambientCG PaintedMetal004 https://ambientcg.com/view?id=PaintedMetal004
+ambientCG PaintedMetal012 https://ambientcg.com/view?id=PaintedMetal012
+ambientCG Rust004 https://ambientcg.com/view?id=Rust004
+Poly Haven Barrel_01 https://polyhaven.com/a/Barrel_01
+Poly Haven cardboard_box_01 https://polyhaven.com/a/cardboard_box_01
+Poly Haven concrete_road_barrier https://polyhaven.com/a/concrete_road_barrier
+Poly Haven covered_car https://polyhaven.com/a/covered_car
+Poly Haven exterior_aircon_unit https://polyhaven.com/a/exterior_aircon_unit
+Poly Haven fire_hydrant https://polyhaven.com/a/fire_hydrant
+Poly Haven industrial_storage_cart https://polyhaven.com/a/industrial_storage_cart
+Poly Haven korean_fire_extinguisher_01 https://polyhaven.com/a/korean_fire_extinguisher_01
+Poly Haven metal_jerrycan https://polyhaven.com/a/metal_jerrycan
+Poly Haven metal_stool_01 https://polyhaven.com/a/metal_stool_01
+Poly Haven metal_tool_chest https://polyhaven.com/a/metal_tool_chest
+Poly Haven metal_trash_can https://polyhaven.com/a/metal_trash_can
+Poly Haven old_tyre https://polyhaven.com/a/old_tyre
+Poly Haven plastic_broom https://polyhaven.com/a/plastic_broom
+Poly Haven plastic_crate_02 https://polyhaven.com/a/plastic_crate_02
+Poly Haven plastic_jerrycan https://polyhaven.com/a/plastic_jerrycan
+Poly Haven plastic_monobloc_chair_01 https://polyhaven.com/a/plastic_monobloc_chair_01
+Poly Haven Shelf_01 https://polyhaven.com/a/Shelf_01
+Poly Haven street_lamp_02 https://polyhaven.com/a/street_lamp_02
+Poly Haven tool_cart https://polyhaven.com/a/tool_cart
+
+Dirt: made from ambientCG Ground037. Plywood, boards, leaves, barrier mesh, netting, the sky: made in code (MapTex.cs, SkyPaint.shader).
+Signs and the neighbours' fronts (their bricks: ambientCG Bricks105): drawn by tools/maps/construction-signs.ps1 (the company 'Tunstall Meade' is made up).
+Token (Femtanyl's character): made of shapes in MapToken.cs.

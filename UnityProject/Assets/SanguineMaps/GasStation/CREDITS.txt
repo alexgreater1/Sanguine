@@ -1,0 +1,39 @@
+﻿Sanguine gas station map: source art, all CC0 (public domain)
+
+ambientCG Asphalt031 (2K) https://ambientcg.com/view?id=Asphalt031
+ambientCG Asphalt033 (2K) https://ambientcg.com/view?id=Asphalt033
+ambientCG Concrete034 (2K) https://ambientcg.com/view?id=Concrete034
+ambientCG Concrete046 (1K) https://ambientcg.com/view?id=Concrete046
+ambientCG Tiles107 (1K) https://ambientcg.com/view?id=Tiles107
+ambientCG Bricks105 (1K) https://ambientcg.com/view?id=Bricks105
+ambientCG PaintedPlaster017 (1K) https://ambientcg.com/view?id=PaintedPlaster017
+ambientCG Plaster004 (1K) https://ambientcg.com/view?id=Plaster004
+ambientCG PaintedMetal014 (1K) https://ambientcg.com/view?id=PaintedMetal014
+ambientCG PaintedMetal004 (1K) https://ambientcg.com/view?id=PaintedMetal004
+ambientCG DiamondPlate008A (1K) https://ambientcg.com/view?id=DiamondPlate008A
+ambientCG CorrugatedSteel005 (1K) https://ambientcg.com/view?id=CorrugatedSteel005
+ambientCG Grass004 (2K) https://ambientcg.com/view?id=Grass004
+ambientCG Ground037 (1K) https://ambientcg.com/view?id=Ground037
+ambientCG Gravel043 (1K) https://ambientcg.com/view?id=Gravel043
+ambientCG OfficeCeiling001 (1K) https://ambientcg.com/view?id=OfficeCeiling001
+ambientCG Plastic010 (1K) https://ambientcg.com/view?id=Plastic010
+ambientCG Plastic006 (1K) https://ambientcg.com/view?id=Plastic006
+Poly Haven propane_tank (1k) https://polyhaven.com/a/propane_tank
+Poly Haven metal_trash_can (1k) https://polyhaven.com/a/metal_trash_can
+Poly Haven street_lamp_02 (1k) https://polyhaven.com/a/street_lamp_02
+Poly Haven fire_hydrant (1k) https://polyhaven.com/a/fire_hydrant
+Poly Haven concrete_road_barrier (1k) https://polyhaven.com/a/concrete_road_barrier
+Poly Haven utility_box_01 (1k) https://polyhaven.com/a/utility_box_01
+Poly Haven exterior_aircon_unit (1k) https://polyhaven.com/a/exterior_aircon_unit
+Poly Haven WetFloorSign_01 (1k) https://polyhaven.com/a/WetFloorSign_01
+Poly Haven CashRegister_01 (1k) https://polyhaven.com/a/CashRegister_01
+Poly Haven metal_jerrycan (1k) https://polyhaven.com/a/metal_jerrycan
+Poly Haven plastic_jerrycan (1k) https://polyhaven.com/a/plastic_jerrycan
+Poly Haven plastic_crate_01 (1k) https://polyhaven.com/a/plastic_crate_01
+Poly Haven cardboard_box_01 (1k) https://polyhaven.com/a/cardboard_box_01
+Poly Haven covered_car (1k) https://polyhaven.com/a/covered_car
+Poly Haven security_light (1k) https://polyhaven.com/a/security_light
+Poly Haven water_manhole_cover (1k) https://polyhaven.com/a/water_manhole_cover
+Poly Haven old_tyre (1k) https://polyhaven.com/a/old_tyre
+Poly Haven plastic_monobloc_chair_01 (1k) https://polyhaven.com/a/plastic_monobloc_chair_01
+Poly Haven trashbag (1k) https://polyhaven.com/a/trashbag

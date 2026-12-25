@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -137,6 +140,7 @@ internal sealed partial class FlowCore
                 GL.Clear(false, true, Color.clear);
             }
             RenderTexture.active = prev;
+            SettledMaterial();
             stFree.Clear();
             for (int i = stCap - 1; i >= 0; i--) stFree.Push(i);
             if (Settings.DebugLog.Value)
@@ -203,6 +207,7 @@ internal sealed partial class FlowCore
             v.Go.SetActive(true);
             settled.Add(new SettledTile { Slot = slot, T = t, View = v, At = Time.time, DriedAt = Time.time, Liquid = t.MaxDepth > 2e-5f || Time.time - t.LastWet < 1f });
             settledMade++;
+            visDirty = true;
             return true;
         }
         catch (Exception e)
@@ -213,18 +218,29 @@ internal sealed partial class FlowCore
         }
     }
 
-    // the shader's textures and atlas size pointed at the settled store (SetLod)
-    private void SettledProperties(TileView v)
+    private Material settledMat;
+
+    // the shader's textures and atlas size pointed at the settled store (a material of its own, so settled
+    // patches are drawn together like the live ones: SetLod)
+    private void SettledMaterial()
     {
-        mpb.SetTexture(Id("_CFStateTex"), stState);
-        mpb.SetTexture(Id("_CFBedTex"), stBed);
-        mpb.SetTexture(Id("_CFShowTex"), stShow);
-        mpb.SetTexture(Id("_CFFrothTex"), stFroth);
-        mpb.SetTexture(Id("_CFSkinTex"), stSkin);
-        mpb.SetTexture(Id("_CFTraceTex"), stTrace);
-        mpb.SetTexture(Id("_CFWaveTex"), noWave);
+        if (settledMat == null) settledMat = new Material(surfMat) { hideFlags = HideFlags.HideAndDontSave };
+        settledMat.enableInstancing = true;
+        settledMat.renderQueue = surfMat.renderQueue;
+        if (settledSoft == null) settledSoft = SoftOf(settledMat);
+        settledSoft.renderQueue = settledMat.renderQueue + 1;
         float px = stPerRow * R;
-        mpb.SetVector(Id("_CFAtlas"), new Vector4(px, 1f / px, R, stPerRow));
+        foreach (var m in new[] { settledMat, settledSoft })
+        {
+            m.SetTexture(Id("_CFStateTex"), stState);
+            m.SetTexture(Id("_CFBedTex"), stBed);
+            m.SetTexture(Id("_CFShowTex"), stShow);
+            m.SetTexture(Id("_CFFrothTex"), stFroth);
+            m.SetTexture(Id("_CFSkinTex"), stSkin);
+            m.SetTexture(Id("_CFTraceTex"), stTrace);
+            m.SetTexture(Id("_CFWaveTex"), noWave);
+            m.SetVector(Id("_CFAtlas"), new Vector4(px, 1f / px, R, stPerRow));
+        }
     }
 
     // the settled tile's blood as a ghost stain (store full, or the clear-blood key: stain off)
@@ -259,9 +275,13 @@ internal sealed partial class FlowCore
             // its scanned surface, as it was (no new scan)
             t.Bed = o.Bed;
             t.Off = o.Off;
+            t.Rough = o.Rough;
+            if (t.Rough > 1) refineQueue.Add(t);                 // (157: it went before it was scanned in full)
             if (!t.IsWall) { t.BaseY = o.BaseY; t.Origin = new Vector3(t.X0, t.BaseY, t.Z0); }
             t.LastWet = s.Liquid ? Time.time : o.LastWet;
             t.MaxDepth = o.MaxDepth;
+            t.Thin = o.Thin;
+            t.Frothy = o.Frothy;
             settleRestores.Add((t.Index, s.Slot, Time.time - s.DriedAt));   // its slot is freed once copied back (only the time not yet dried is caught up)
             FreeView(s.View);
             settledWoken++;
@@ -283,6 +303,7 @@ internal sealed partial class FlowCore
                 Shader.SetGlobalVector(Id("_CFWake"), new Vector4(elapsed, oxT > 0f && oxT < 1e8f ? elapsed / oxT : 0f, 0, 0));
                 CopyRect(stState, src, sCur, dst, PassSettleIn);
                 CopyRect(stState, src, sNext, dst, PassSettleIn);
+                CopyRect(stBed, src, bedRT, dst);
                 CopyRect(stShow, src, showRT, dst);
                 CopyRect(stFroth, src, frCur, dst);
                 CopyRect(stFroth, src, frNext, dst);
@@ -358,13 +379,9 @@ internal sealed partial class FlowCore
     {
         if (v == null) return;
         v.SettledSlot = -1;
+        ResetSeen(v.Vis, v.Renderer);
         try { v.Go.SetActive(false); } catch { }
         viewPool.Push(v);
-    }
-
-    private void UpdateSettledLods(Vector3? cam)
-    {
-        foreach (var s in settled) if (s.View != null) SetLod(s.View, LodFor(s.T, s.View, cam));
     }
 
     private string SettledStatus() =>

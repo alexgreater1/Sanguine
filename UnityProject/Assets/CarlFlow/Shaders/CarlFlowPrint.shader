@@ -96,6 +96,25 @@ Shader "Hidden/CarlFlow/Print"
                 return min(SMin(fore, waist, 0.15), heel);
             }
 
+            // (118) a blot of blood squashed onto a press's plate (_PrintInfo.x = 2): an uneven round smear with fingers squeezed out of
+            // it and a few drops round it. Wobbles go by the way round (a unit vector into the noise), so the outline has no seam
+            float Blot(float2 q, float s)
+            {
+                float r = length(q);
+                float2 dir = q / max(r, 1e-4);
+                float edge = 0.56 + 0.30 * (Noise(dir * 1.8 + s * 7.1) - 0.5) + 0.10 * (Noise(dir * 5.0 + s * 3.3) - 0.5);
+                float spike = pow(Noise(dir * 3.2 + s * 11.0), 6.0) * 0.5;
+                float d = (r - edge - spike) * 0.7;
+                [unroll] for (int k = 0; k < 6; k++)
+                {
+                    float a = Hash(float2(s, k + 0.5)) * 6.283;
+                    float rr = 0.70 + 0.24 * Hash(float2(k + 0.3, s + 1.7));
+                    float rad = 0.025 + 0.05 * Hash(float2(s + 3.1, k + 0.9));
+                    d = min(d, length(q - float2(cos(a), sin(a)) * rr) - rad);
+                }
+                return d;
+            }
+
             fixed4 frag(v2f i) : SV_Target
             {
                 float room = RoomLight(i.wpos);               // (before the clips: derivatives)
@@ -103,7 +122,7 @@ Shader "Hidden/CarlFlow/Print"
                 float side = _PrintInfo.y >= 0 ? 1.0 : -1.0;
                 q.x *= side;                                  // right and left feet are mirror images
                 float amount = saturate(_PrintInfo.z);
-                float d = _PrintInfo.x > 0.5 ? Paw(q, 1.0) : Shoe(q, 1.0);
+                float d = _PrintInfo.x > 1.5 ? Blot(q, _PrintInfo.w) : _PrintInfo.x > 0.5 ? Paw(q, 1.0) : Shoe(q, 1.0);
 
                 // soft edge (anti-aliased with the pixel's size)
                 float aa = max(fwidth(d), 0.004);

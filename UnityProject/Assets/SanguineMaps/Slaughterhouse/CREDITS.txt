@@ -1,0 +1,30 @@
+﻿Sanguine slaughterhouse map: source art, all CC0 (public domain)
+
+ambientCG Tiles133B (1K) https://ambientcg.com/view?id=Tiles133B
+ambientCG Tiles140 (1K) https://ambientcg.com/view?id=Tiles140
+ambientCG Metal049B (1K) https://ambientcg.com/view?id=Metal049B
+ambientCG Metal009 (1K) https://ambientcg.com/view?id=Metal009
+ambientCG Metal053B (1K) https://ambientcg.com/view?id=Metal053B
+ambientCG Rust004 (1K) https://ambientcg.com/view?id=Rust004
+ambientCG Grate002 (1K) https://ambientcg.com/view?id=Grate002
+ambientCG Concrete036 (1K) https://ambientcg.com/view?id=Concrete036
+ambientCG Concrete047B (1K) https://ambientcg.com/view?id=Concrete047B
+ambientCG PaintedMetal012 (1K) https://ambientcg.com/view?id=PaintedMetal012
+Poly Haven Barrel_01 (1k) https://polyhaven.com/a/Barrel_01
+Poly Haven mounted_fluorescent_lights (1k) https://polyhaven.com/a/mounted_fluorescent_lights
+Poly Haven hanging_industrial_lamp (1k) https://polyhaven.com/a/hanging_industrial_lamp
+Poly Haven industrial_wall_lamp (1k) https://polyhaven.com/a/industrial_wall_lamp
+Poly Haven rollershutter_door (1k) https://polyhaven.com/a/rollershutter_door
+Poly Haven modular_industrial_pipes_01 (1k) https://polyhaven.com/a/modular_industrial_pipes_01
+Poly Haven garden_hose_wall_mounted_01 (1k) https://polyhaven.com/a/garden_hose_wall_mounted_01
+Poly Haven metal_office_desk (1k) https://polyhaven.com/a/metal_office_desk
+Poly Haven metal_stool_01 (1k) https://polyhaven.com/a/metal_stool_01
+Poly Haven industrial_storage_cart (1k) https://polyhaven.com/a/industrial_storage_cart
+Poly Haven plastic_crate_02 (1k) https://polyhaven.com/a/plastic_crate_02
+Poly Haven plastic_broom (1k) https://polyhaven.com/a/plastic_broom
+Poly Haven korean_fire_extinguisher_01 (1k) https://polyhaven.com/a/korean_fire_extinguisher_01
+Poly Haven wall_clock (1k) https://polyhaven.com/a/wall_clock
+Poly Haven Shelf_01 (1k) https://polyhaven.com/a/Shelf_01
+Poly Haven metal_tool_chest (1k) https://polyhaven.com/a/metal_tool_chest
+Poly Haven rusted_hacksaw (1k) https://polyhaven.com/a/rusted_hacksaw
+Poly Haven tool_cart (1k) https://polyhaven.com/a/tool_cart

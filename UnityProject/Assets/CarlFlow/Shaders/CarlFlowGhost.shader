@@ -22,8 +22,6 @@ Shader "Hidden/CarlFlow/Ghost"
             sampler2D _CFGhostTrace;   // most blood each cell ever held (mm), ghost atlas
             sampler2D _CFLumiSpots;    // 128 x 1: xyz = where luminol was sprayed, w = when
             float4 _CFLumi;            // x = sprayed spots, y = time now, z = glow strength, w = seconds it glows
-            float4 _TileRect;          // xy = ghost atlas uv of this tile's corner, zw = its size
-            float4 _CFGhostAtlas;      // x = 1 / ghost atlas px
 
             struct appdata { float4 vertex : POSITION; float2 uv : TEXCOORD0; float2 uv2 : TEXCOORD1; };
             struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float flag : TEXCOORD1; float3 wpos : TEXCOORD2; };
@@ -69,9 +67,7 @@ Shader "Hidden/CarlFlow/Ghost"
             {
                 clip(i.flag - 0.99);                  // a gap or a step under this triangle
                 if (_CFLumi.x <= 0) discard;
-                float2 hp = 0.5 * _CFGhostAtlas.xx;
-                float2 uv = _TileRect.xy + clamp(i.uv * _TileRect.zw, hp, _TileRect.zw - hp);
-                float tr = saturate(tex2Dlod(_CFGhostTrace, float4(uv, 0, 0)).r / 0.03);
+                float tr = saturate(tex2Dlod(_CFGhostTrace, float4(i.uv, 0, 0)).r / 0.03);   // (the vertex carries its place there)
                 clip(tr - 0.001);
                 float lu = LuminolAt(i.wpos) * tr;
                 float2 gp = i.wpos.xz * 55.0 + i.wpos.y * 37.0 + _CFLumi.y * 0.4;

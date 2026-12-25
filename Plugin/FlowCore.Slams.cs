@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -28,7 +31,7 @@ internal sealed partial class FlowCore
     private readonly List<SlamLanding> slamLandings = new();
     private int slamLandedSinceLog;
 
-    internal static bool SlamsOn => self != null && self.ready && !failed && Settings.FallSplatter.Value > 0f;
+    internal static bool SlamsOn => self != null && self.ready && !failed && Settings.Blood(Settings.FallSplatter) > 0f;
 
     // from the hook (physics time); worked through in Tick
     internal static void NoteSlam(Vector3 p, Vector3 n, float speed, IntPtr rb)
@@ -43,7 +46,7 @@ internal sealed partial class FlowCore
         if (slamQueue.Count == 0) return;
         try
         {
-            float amount = Math.Clamp(Settings.FallSplatter.Value, 0f, 3f);
+            float amount = Math.Clamp(Settings.Blood(Settings.FallSplatter), 0f, 3f);
             if (amount <= 0f) { slamQueue.Clear(); return; }
             for (int i = recentSlams.Count - 1; i >= 0; i--)
                 if (now - recentSlams[i].w > 0.4f) recentSlams.RemoveAt(i);
@@ -116,6 +119,8 @@ internal sealed partial class FlowCore
             slamLogged++;
             Plugin.L.LogInfo($"Sanguine: body slam at ({p.x:0.00}, {p.y:0.00}, {p.z:0.00}) ({(floor ? "floor" : n.y < -0.6f ? "ceiling" : "wall")}), {speed:0.0} m/s, {parts} parts -> {ml:0} ml");
         }
+
+        SlamChunks(p, n, k);                                  // very hard: bits of flesh come off too
 
         // a tangent frame on the surface
         Vector3 t1 = Vector3.Cross(n, Mathf.Abs(n.y) > 0.9f ? Vector3.right : Vector3.up).normalized;

@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -233,7 +236,7 @@ internal sealed partial class FlowCore
         foreach (var pl in planes)
         {
             if (Dot(pl.N, n) < 0.985f || MathF.Abs(Dot(q, pl.N) - pl.C) > 0.06f) continue;
-            if (wallTiles.TryGetValue((pl.Id, Cell(Dot(q, pl.U)), Cell(Dot(q, pl.V))), out var t)) return t;
+            if (wallTiles.TryGetValue((pl.Id, PU(pl, q), PV(pl, q)), out var t)) return t;
         }
         return null;
     }

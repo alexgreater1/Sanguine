@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <CecilDir Condition="'$(CecilDir)' == ''">$(GameDir)\BepInEx\core</CecilDir>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="Mono.Cecil"><HintPath>$(CecilDir)\Mono.Cecil.dll</HintPath></Reference></ItemGroup>
+</Project>

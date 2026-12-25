@@ -18,6 +18,7 @@ Shader "Hidden/CarlFlow/Blob"
 
         CGPROGRAM
         #pragma surface surf Blood vertex:vert alpha:fade noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap noshadow
+        #pragma skip_variants INSTANCING_ON
         #pragma target 3.5
         #include "UnityPBSLighting.cginc"
         #include "CarlFlowRoom.cginc"   // AirLight
@@ -116,6 +117,7 @@ Shader "Hidden/CarlFlow/Blob"
         {
             Unity_GlossyEnvironmentData g = UnityGlossyEnvironmentSetup(0.93, data.worldViewDir, s.Normal, half3(0.02, 0.02, 0.02));
             gi = UnityGlobalIllumination(data, 1.0, s.Normal, g);
+            gi.indirect.diffuse = ProbeFix(gi.indirect.diffuse);
         }
 
         float Hash21(float2 p)
@@ -160,7 +162,7 @@ Shader "Hidden/CarlFlow/Blob"
                 a *= 1.0 - smoothstep(_CFPool.x * 0.7, _CFPool.x, drop);   // nothing close under it: no pool there
             }
             // a thin layer over the flesh is a little lighter, deep blood dark
-            o.Albedo = _CFColor.rgb * _CFTint.x * lerp(0.95, 0.68, saturate(deep / 0.015));
+            o.Albedo = _CFColor.rgb * _CFTint.x * lerp(0.95, 0.62, saturate(deep / 0.006));
             o.Specular = 0.6;
             o.Gloss = _CFTint.y;
             o.Alpha = a * saturate(_CFTint.w);

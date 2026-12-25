@@ -10,6 +10,12 @@ Plugin/obj/
 dist/
 *.user
 
+# maps' downloaded source art (tools/maps/fetch-*.ps1 gets it again) and what the map builder makes from it
+UnityProject/Assets/SanguineMaps/*/Source/
+UnityProject/Assets/SanguineMaps/*/Source.meta
+UnityProject/Assets/SanguineMaps/*/Built/
+UnityProject/Assets/SanguineMaps/*/Built.meta
+
 # developer tools' build output
 tools/*/bin/
 tools/*/obj/

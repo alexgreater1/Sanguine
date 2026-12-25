@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ImpactLab;
 using UnityEngine;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -47,7 +50,7 @@ internal sealed partial class FlowCore
 
     private void UpdateMouthBlood(float dt, float now)
     {
-        float k = Math.Max(0f, Settings.MouthBlood.Value);
+        float k = Math.Max(0f, Settings.Blood(Settings.MouthBlood));
         if (mouthBroken || k <= 0f) { if (mouths.Count > 0) mouths.Clear(); return; }
         if (dt <= 1e-5f) return;                                  // paused
         try
@@ -167,6 +170,7 @@ internal sealed partial class FlowCore
         bool dribble = now >= ms.NextDribble && !gushing && (vomitOn || ms.Cough > 0f);
         if (!gushing && !cough && !heave && !dribble) return;
         if (!MouthFrame(b, out var mouth, out var fwd, out var up, out var right)) return;
+        mouth += fwd * Math.Max(0f, LipsOut(b, mouth, fwd, now) - 0.02f);      // (the drops below start 1-6 cm in front)
         bool faceUp = fwd.y > 0.55f;
 
         if (heave)
@@ -346,7 +350,7 @@ internal sealed partial class FlowCore
     // missing), played at p through its PlayDetail989 like its other gore details. No voice.
     private bool soundBroken;
     private int soundsSinceLog;
-    private void SpurtSound(Vector3 p, float vol)
+    private void SpurtSound(Vector3 p, float vol, float pitch = 0f)
     {
         if (soundBroken) return;
         try
@@ -366,7 +370,7 @@ internal sealed partial class FlowCore
                 if (drops != null && drops.Length > 0) clip = drops[(int)(Rand() * drops.Length) % drops.Length];
             }
             if (clip == null) return;
-            fx.PlayDetail989(clip, p, Math.Clamp(vol, 0.05f, 1.2f), 0.85f + 0.3f * Rand(), 15f);
+            PlayHeard(fx, clip, p, Math.Clamp(vol, 0.05f, 1.2f), pitch > 0f ? pitch : 0.85f + 0.3f * Rand(), 15f);
             soundsSinceLog++;
         }
         catch (Exception e)

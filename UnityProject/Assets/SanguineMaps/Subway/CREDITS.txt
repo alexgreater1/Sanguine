@@ -1,0 +1,33 @@
+﻿Sanguine subway station map (Mind the Gap): source art, all CC0 (public domain)
+
+Shared with the slaughterhouse and gas station maps (fetched by their scripts):
+ambientCG Concrete034 https://ambientcg.com/view?id=Concrete034
+ambientCG Concrete036 https://ambientcg.com/view?id=Concrete036
+ambientCG Concrete046 https://ambientcg.com/view?id=Concrete046
+ambientCG CorrugatedSteel005 https://ambientcg.com/view?id=CorrugatedSteel005
+ambientCG DiamondPlate008A https://ambientcg.com/view?id=DiamondPlate008A
+ambientCG Metal009 https://ambientcg.com/view?id=Metal009
+ambientCG Metal049B https://ambientcg.com/view?id=Metal049B
+ambientCG Metal053B https://ambientcg.com/view?id=Metal053B
+ambientCG PaintedMetal004 https://ambientcg.com/view?id=PaintedMetal004
+ambientCG PaintedMetal012 https://ambientcg.com/view?id=PaintedMetal012
+ambientCG PaintedPlaster017 https://ambientcg.com/view?id=PaintedPlaster017
+ambientCG Plaster004 https://ambientcg.com/view?id=Plaster004
+ambientCG Rust004 https://ambientcg.com/view?id=Rust004
+Poly Haven Barrel_01 https://polyhaven.com/a/Barrel_01
+Poly Haven cardboard_box_01 https://polyhaven.com/a/cardboard_box_01
+Poly Haven industrial_storage_cart https://polyhaven.com/a/industrial_storage_cart
+Poly Haven korean_fire_extinguisher_01 https://polyhaven.com/a/korean_fire_extinguisher_01
+Poly Haven metal_stool_01 https://polyhaven.com/a/metal_stool_01
+Poly Haven metal_tool_chest https://polyhaven.com/a/metal_tool_chest
+Poly Haven metal_trash_can https://polyhaven.com/a/metal_trash_can
+Poly Haven plastic_broom https://polyhaven.com/a/plastic_broom
+Poly Haven plastic_crate_01 https://polyhaven.com/a/plastic_crate_01
+Poly Haven plastic_monobloc_chair_01 https://polyhaven.com/a/plastic_monobloc_chair_01
+Poly Haven trashbag https://polyhaven.com/a/trashbag
+Poly Haven wall_clock https://polyhaven.com/a/wall_clock
+Poly Haven WetFloorSign_01 https://polyhaven.com/a/WetFloorSign_01
+
+Metro tile, mosaic, edge plates, ribbed steel, terrazzo, escalator treads: made in code (MapTexSubway.cs).
+Signs, posters, maps, graffiti: drawn by tools/maps/subway-signs.ps1 (Calder City Transit and everybody advertising there are made up).
+Token (Femtanyl's character): made of shapes in MapToken.cs.

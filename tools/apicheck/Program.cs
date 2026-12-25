@@ -27,6 +27,7 @@ using var pe = new System.Reflection.PortableExecutable.PEReader(fs);
 var md = pe.GetMetadataReader();
 
 var members = new List<MethodBase>();
+int bad = 0;
 foreach (var h in md.MemberReferences)
 {
     int token = MetadataTokens.GetToken(h);
@@ -35,7 +36,10 @@ foreach (var h in md.MemberReferences)
         var m = module.ResolveMember(token);
         if (m is MethodBase mb) members.Add(mb);
     }
-    catch (Exception e) { Console.WriteLine($"UNRESOLVED member {md.GetString(md.GetMemberReference(h).Name)}: {e.GetType().Name}"); }
+    // (an ArgumentException is a generic of the plugin's own types, which can't be looked up like this and is fine; anything else is a
+    // member or a type this game no longer has: the method calling it throws as a whole, before any try/catch of its own)
+    catch (ArgumentException e) when (e.GetType() == typeof(ArgumentException)) { Console.WriteLine($"UNRESOLVED member {md.GetString(md.GetMemberReference(h).Name)}: {e.GetType().Name}"); }
+    catch (Exception e) { bad++; Console.WriteLine($"GONE from this game: {md.GetString(md.GetMemberReference(h).Name)}: {e.GetType().Name} {e.Message.Split('\n')[0].Trim()}"); }
 }
 for (int i = 1; i <= md.GetTableRowCount(TableIndex.MethodSpec); i++)
 {
@@ -44,7 +48,6 @@ for (int i = 1; i <= md.GetTableRowCount(TableIndex.MethodSpec); i++)
 
 var interop = members.Where(m => m.DeclaringType?.Assembly.Location.Contains(Path.Combine("BepInEx", "interop")) == true).Distinct().ToList();
 Console.WriteLine($"{interop.Count} interop methods referenced");
-int bad = 0;
 var types = new HashSet<Type>();
 foreach (var m in interop.OrderBy(m => m.DeclaringType.FullName).ThenBy(m => m.Name))
 {

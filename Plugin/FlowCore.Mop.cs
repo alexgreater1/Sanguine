@@ -5,6 +5,9 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using ImpactLab;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -43,9 +46,9 @@ internal sealed partial class FlowCore
     private Material mopMat;
     private GameObject mopGo;
     private Mesh mopMesh;
-    private Il2CppStructArray<Vector3> mopPos, mopNor;
-    private Il2CppStructArray<Vector4> mopTan;
-    private Il2CppStructArray<Vector2> mopUv, mopUv2;
+    private Il2CppStructArray<UnityEngine.Vector3> mopPos, mopNor;
+    private Il2CppStructArray<UnityEngine.Vector4> mopTan;
+    private Il2CppStructArray<UnityEngine.Vector2> mopUv, mopUv2;
     private Il2CppStructArray<Color> mopCol;
     private int mopQuad;
     private bool mopOut, mopBroken, mopShown, mopOnFloor, mopPlaced;
@@ -74,14 +77,14 @@ internal sealed partial class FlowCore
     {
         if (k == KeyCode.None) return false;
         if (LabControls.Typing975 || LabControls.Capturing) return false;
-        return LabControls.KeyDown(k);
+        return VrKeyPressed(k) || LabControls.KeyDown(k);
     }
 
     private static bool KeyIsHeld(KeyCode k)
     {
         if (k == KeyCode.None) return false;
         if (LabControls.Typing975 || LabControls.Capturing) return false;
-        return LabControls.KeyHeld(k);
+        return VrKeyHeld(k) || LabControls.KeyHeld(k);
     }
 
     // the weapon out of sight while the mop is out (its renderers, as the game lists them)
@@ -468,6 +471,8 @@ internal sealed partial class FlowCore
         float scrub = Math.Clamp(dt * (0.8f + 4.5f * Math.Min(speed, 1.5f)), 0f, 0.5f) * (1f - 0.8f * soaked);
         if (amp < 0f || moved > 0.002f) MopSplat(a, b, amp, scrub);
         // footprints and paw prints are drawn apart from the fluid: wiped here
+        PushGuts(b, 0.18f, mopVel * 0.6f, 0f);                  // organs lying about, and
+        PushChunks(b, 0.2f, mopVel * 0.7f, Time.time);         // bits of flesh are swept along
         float printMl = MopWipePrints(a, b, dt, speed, MopSigma * 1.6f + 0.1f);
         if (printMl > 0f) { mopMl = Math.Min(MopCapacity, mopMl + printMl); mopStain = Math.Min(1f, mopStain + printMl / 2000f); }
         if (gain > 0f)
@@ -482,7 +487,7 @@ internal sealed partial class FlowCore
         if (soaked > 0.55f && moved > 0.002f && mopMl > 0.5f)
         {
             float k = Math.Clamp((soaked - 0.55f) / 0.45f, 0f, 1f);
-            float give = mopMl * (1f - MathF.Exp(-moved / 0.5f)) * k * Math.Max(0.2f, Settings.SmearCarry.Value);
+            float give = mopMl * (1f - MathF.Exp(-moved / 0.5f)) * k * Math.Max(0.2f, Settings.Blood(Settings.SmearCarry));
             give = Math.Min(give, mopMl);
             float dxn = mx / Math.Max(moved, 1e-5f), dzn = mz / Math.Max(moved, 1e-5f);
             for (int j = 0; j < 3; j++)
@@ -525,7 +530,7 @@ internal sealed partial class FlowCore
         for (int ix = x0; ix <= x1; ix++)
             for (int iz = z0; iz <= z1; iz++)
             {
-                var t = FindNear(ix, iz, b.y, 0.4f);
+                var t = FindNear(ix, iz, b.y, 0.4f, CarrierAt(b));
                 if (t == null || !t.Ready || t.IsWall) continue;
                 int tx = t.Index % T, tz = t.Index / T;
                 splatA.Add(new Vector4(tx * R + t.LocalU(a) / cell, tz * R + t.LocalV(a) / cell, MopSigma / cell, amp));
@@ -700,11 +705,11 @@ internal sealed partial class FlowCore
     {
         if (mopGo != null) return;
         int quads = 2 + MopStrands * MopSegs, verts = quads * 4;
-        mopPos = new Il2CppStructArray<Vector3>(verts);
-        mopNor = new Il2CppStructArray<Vector3>(verts);
-        mopTan = new Il2CppStructArray<Vector4>(verts);
-        mopUv = new Il2CppStructArray<Vector2>(verts);
-        mopUv2 = new Il2CppStructArray<Vector2>(verts);
+        mopPos = new Il2CppStructArray<UnityEngine.Vector3>(verts);
+        mopNor = new Il2CppStructArray<UnityEngine.Vector3>(verts);
+        mopTan = new Il2CppStructArray<UnityEngine.Vector4>(verts);
+        mopUv = new Il2CppStructArray<UnityEngine.Vector2>(verts);
+        mopUv2 = new Il2CppStructArray<UnityEngine.Vector2>(verts);
         mopCol = new Il2CppStructArray<Color>(verts);
         var tri = new int[quads * 6];
         for (int q = 0; q < quads; q++)

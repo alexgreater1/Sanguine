@@ -48,16 +48,64 @@ internal static class Droplets
 
     // Names must match BloodDroplets.Emit's parameters. Returning false skips the game's droplet:
     // used when a wound's cavity is collecting blood and keeps that droplet inside instead.
-    private static bool EmitPrefix(Vector3 position, Vector3 velocity, float diameter, float volume,
+    private static bool EmitPrefix(Vector3 position, ref Vector3 velocity, ref float diameter, ref float volume,
         BloodDroplets.Kind kind, int source, float life, float ahead, float sat, short tag, sbyte part)
     {
         if (own) return true;
-        if (!Settings.DebugLog.Value) return EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
-        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        bool r = EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
-        FlowCore.EmitHookTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
-        FlowCore.EmitHookCalls++;
+        try { if (FlowCore.SearedDrop(source, part, position)) return false; }      // (152) burnt shut by molten metal
+        catch { }
+        // (124) a wound's spurt: bigger, faster and more of them from big arteries, fewer and smaller from small ones
+        bool more = false;
+        if (kind == BloodDroplets.Kind.Spurt && part >= 0)
+        {
+            try { if (!FlowCore.ScaleSpurt(source, part, ref diameter, ref volume, ref velocity, out more)) return false; }
+            catch { more = false; }
+        }
+        // (129) upside down, his blood pooled in his head: wounds by his head bleed harder, those lower down less
+        if ((kind == BloodDroplets.Kind.Spurt || kind == BloodDroplets.Kind.Drip) && part >= 0)
+        {
+            try { if (!FlowCore.PoolBleed(source, position, ref diameter, ref volume, ref velocity, kind == BloodDroplets.Kind.Spurt, ref more)) return false; }
+            catch { }
+        }
+        bool r;
+        if (!Settings.DebugLog.Value) r = EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
+        else
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            r = EmitPrefixInner(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
+            FlowCore.EmitHookTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            FlowCore.EmitHookCalls++;
+        }
+        if (r && more) EmitBeside(position, velocity, diameter, volume, kind, source, life, ahead, sat, tag, part);
         return r;
+    }
+
+    private static readonly System.Random besideRng = new();
+
+    // one more drop of the same spurt, a little apart in place and way (the game's own call, so it streams with the rest)
+    private static void EmitBeside(Vector3 position, Vector3 velocity, float diameter, float volume,
+        BloodDroplets.Kind kind, int source, float life, float ahead, float sat, short tag, sbyte part)
+    {
+        var fx = LabEffects.Live;
+        var drops = fx != null ? fx.Droplets : null;
+        if (drops == null) return;
+        float sp = MathF.Sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z);
+        float j = 0.06f * sp;
+        var v = velocity;
+        v.x += ((float)besideRng.NextDouble() - 0.5f) * 2f * j;
+        v.y += ((float)besideRng.NextDouble() - 0.5f) * 2f * j;
+        v.z += ((float)besideRng.NextDouble() - 0.5f) * 2f * j;
+        var p = position;
+        float back = 0.004f + 0.008f * (float)besideRng.NextDouble();      // a little behind it along the jet
+        if (sp > 1e-3f) { p.x -= velocity.x / sp * back; p.y -= velocity.y / sp * back; p.z -= velocity.z / sp * back; }
+        own = true;
+        try
+        {
+            FlowCore.TrackDrop(p, v, volume, sat);
+            drops.Emit(p, v, diameter, volume, kind, source, life, ahead, sat, tag, part);
+        }
+        catch { /* never disturb the game's own droplets */ }
+        finally { own = false; }
     }
 
     private static bool EmitPrefixInner(Vector3 position, Vector3 velocity, float diameter, float volume,
@@ -73,6 +121,8 @@ internal static class Droplets
             // the game's hidden pools overflowing: Sanguine's fluid already pours that blood over the edge
             if (FlowCore.IsPoolOverflowDrop(position, velocity, kind)) return false;
         }
+        catch { /* never disturb the game's own droplets */ }
+        try { if (FlowCore.ThinSpray(kind)) return false; }       // repeated shots: fewer of the fine ones
         catch { /* never disturb the game's own droplets */ }
         try
         {
@@ -106,7 +156,7 @@ internal static class Droplets
     {
         get
         {
-            if (!installed || broken || !Settings.FlyingDroplets.Value) return false;
+            if (!installed || broken || !Settings.Blood(Settings.FlyingDroplets)) return false;
             foreach (var r in recs) if (r.Valid) return true;
             return false;
         }

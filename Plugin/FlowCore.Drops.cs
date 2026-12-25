@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using ImpactLab;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Vector2 = CarlFlow.V2;
+using Vector3 = CarlFlow.V3;
+using Vector4 = CarlFlow.V4;
 
 namespace CarlFlow;
 
@@ -25,9 +29,9 @@ internal sealed partial class FlowCore
     private int dropsInMesh;                               // quads in use last time it was built (the rest are collapsed)
     private int dropNeedPeak;
     private float dropShrinkTimer;
-    private Il2CppStructArray<Vector3> dropPos, dropNor;
-    private Il2CppStructArray<Vector4> dropTan;
-    private Il2CppStructArray<Vector2> dropUv, dropUv2;     // uv2.x = oxygen (-1 venous .. +1 arterial)
+    private Il2CppStructArray<UnityEngine.Vector3> dropPos, dropNor;
+    private Il2CppStructArray<UnityEngine.Vector4> dropTan;
+    private Il2CppStructArray<UnityEngine.Vector2> dropUv, dropUv2;     // uv2.x = oxygen (-1 venous .. +1 arterial)
     // 0.6.3: the mesh is built in these managed arrays and copied into the il2cpp ones above in one
     // go (CopyIn); each il2cpp array index costs a few native calls (object, length), and a drop
     // wrote 20 of them, so heavy bleeding (streams) spent ~1-2 ms a frame on that alone
@@ -42,13 +46,14 @@ internal sealed partial class FlowCore
     private const int MaxDrawnDrops = 4096;
     private const float MaxDrawnDrop = 0.025f;             // m: the widest a drop is drawn
 
-    private bool FluidDropsWanted => dropMat != null && !dropsBroken && AllBloodActive && Settings.FluidDroplets.Value;
+    private bool FluidDropsWanted => dropMat != null && !dropsBroken && AllBloodActive && Settings.Blood(Settings.FluidDroplets);
 
     private unsafe void UpdateDrops(LabEffects fx)
     {
         BloodDroplets bd = null;
         try { bd = fx.Droplets; } catch { /* no droplets this level */ }
         if (bd == null) { HideOwnDrops(); return; }
+        try { FreeHeldDrops(bd); } catch (Exception e) { if (dropHeldErrors++ < 1) Plugin.L.LogInfo($"Sanguine: drops that hang in the air aren't let go: {e.Message}"); }
 
         if (!FluidDropsWanted)
         {
@@ -61,14 +66,14 @@ internal sealed partial class FlowCore
         {
             OxBegin();
             ShowGameDrops(bd, false);
-            int n = Math.Min(bd.count, MaxDrawnDrops);
+            int n = Math.Min(bd.count, MaxDrawnDrops), bodyQuads = BodyQuads();
             var arr = bd.drops;
-            if (n <= 0 || arr == null || !CameraPos(out Vector3 cam)) { HideOwnDrops(); return; }
-            n = Math.Min(n, arr.Length);
+            if ((n <= 0 && waterDrops.Count == 0 && goo.Count == 0 && strands.Count == 0 && tails.Count == 0 && haze.Count == 0 && bubbleQuads == 0 && bodyQuads == 0) || arr == null || arr.Length == 0 || !CameraPos(out Vector3 cam)) { HideOwnDrops(); return; }
+            n = Math.Max(0, Math.Min(n, arr.Length));
             // room for the drops and the stream pieces between them; after a big spray the mesh
             // shrinks back once 3 s go by needing under a quarter of it (0.6.1: every frame sends
             // the whole mesh, however few drops are in it)
-            int need = n * 2;
+            int need = n * 4 + waterDrops.Count + GooQuads + StrandQuads + haze.Count + bubbleQuads + bodyQuads;
             if (need > dropNeedPeak) dropNeedPeak = need;
             if ((dropShrinkTimer += Time.unscaledDeltaTime) > 3f)
             {
@@ -79,8 +84,10 @@ internal sealed partial class FlowCore
             EnsureDropMesh(need);
             bool oxOn = OxStrength > 0f;
             streamPts.Clear();
+            tailPts.Clear();
+            puffsNow = 0;
 
-            float size = Math.Clamp(Settings.DropletSize.Value, 0.25f, 6f);
+            float size = Math.Clamp(Settings.DropletSize.Value, 0.25f, 6f), now0 = Time.time;
             Vector3 camRight;
             try { camRight = viewCam.transform.right; } catch { camRight = Vector3.right; }
             float lx = float.MaxValue, ly = float.MaxValue, lz = float.MaxValue;
@@ -106,11 +113,20 @@ internal sealed partial class FlowCore
                     var vv = d.V;
                     Plugin.L.LogInfo($"Sanguine: big game droplet {kind}: diameter {dia * 1000f:0.#} mm, volume {d.Volume:0.###}, " +
                                      $"speed {MathF.Sqrt(vv.x * vv.x + vv.y * vv.y + vv.z * vv.z):0.##} m/s, life {d.Life:0.##}, source {d.Source}, part {d.Part}" +
-                                     (kind == BloodDroplets.Kind.Puff ? " (a mist puff: not drawn)" : $" (drawn {Math.Min(dia * Math.Clamp(Settings.DropletSize.Value, 0.25f, 6f), MaxDrawnDrop) * 1000f:0} mm)"));
+                                     (kind == BloodDroplets.Kind.Puff ? " (a mist puff: drawn as specks)" : $" (drawn {Math.Min(dia * Math.Clamp(Settings.DropletSize.Value, 0.25f, 6f), MaxDrawnDrop) * 1000f:0} mm)"));
                 }
                 // no size, or a soft mist puff (the game draws those as a fading cloud, not a drop;
                 // as a glossy bead it was a big blob hanging a second where a head was shot)
-                if (!(dia > 0f) || dia > 0.05f || kind == BloodDroplets.Kind.Puff) continue;
+                if (kind == BloodDroplets.Kind.Puff)
+                {
+                    // (123) the game's own little spray where a shot goes in (owner: the base game has it, ours had none: since
+                    // item 13 it wasn't drawn at all, as a bead it was a blob hanging a second): a puff of fine specks, as a
+                    // blast's mist (uv2.x 3..4), growing and thinning out over its life
+                    if (dia > 0f && dia < 0.3f && drawn < dropCap && GamePuff(d, cam, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz, drawn)) drawn++;
+                    continue;
+                }
+                if (!(dia > 0f) || dia > 0.05f) continue;
+                if (d.Held != 0 && dropHeld.Count > 0 && dropHeld.TryGetValue(PlaceKey(d.P), out var hd) && now0 - hd.At > 0.08f) continue;      // (182: waiting to land: where it hit)
                 var p = d.P;
                 float tx = cam.x - p.x, ty = cam.y - p.y, tz = cam.z - p.z;
                 float dist = MathF.Sqrt(tx * tx + ty * ty + tz * tz);
@@ -129,12 +145,16 @@ internal sealed partial class FlowCore
                 // only in part (screen-door, uv2.y = share of its pixels left out), as much as it is
                 // smaller than that pixel, and not stretched past its real length: a 2 mm drop 20 m
                 // off was a solid 4 x 13 cm streak, so shots from afar threw huge blobs
-                float realW = Math.Min(dia * size, MaxDrawnDrop) * 0.5f;
+                // (123) right in front of the eye not the full DropletSize: at 2x a gush's drops half a metre away were 1.5-2 cm
+                // balls (owner: "more droplet shaped"); 1.3x within ~1 m, the full size from 3 m
+                float near = dist < 0.8f ? 0f : dist > 3f ? 1f : (dist - 0.8f) / 2.2f;
+                float sizeHere = 1f + (size - 1f) * (0.3f + 0.7f * near * near * (3f - 2f * near));
+                float realW = Math.Min(dia * sizeHere, MaxDrawnDrop) * 0.5f;
                 float halfW = Math.Max(realW, dist * 0.0008f);
                 float thin = 1f - realW / halfW;
                 float halfL = Math.Max(realW * (1f + Math.Min(speed * 0.15f, 2.5f)), halfW);
                 if (thin > 0.05f) dropsThinned++;
-                OxAdd(p, d.Sat, speed);
+                OxAdd(p, d.Sat, speed, v, kind == BloodDroplets.Kind.Spurt);
                 float ox = oxOn ? OxOfSat(d.Sat) : 0f;
                 // drops from one wound, close in time and space, are a stream (fast bleeding):
                 // pieces are drawn between them below. Spurts (pumped out, arterial or venous) and a
@@ -155,11 +175,26 @@ internal sealed partial class FlowCore
                 SetDropVertex(o + 1, p, a, b,  mL, -mW, nrm,  halfL, -halfW, ox, thin);
                 SetDropVertex(o + 2, p, a, b,  mL,  mW, nrm,  halfL,  halfW, ox, thin);
                 SetDropVertex(o + 3, p, a, b, -mL,  mW, nrm, -halfL,  halfW, ox, thin);
+                // (123) a fast one drawn as a droplet: a tail tapering off behind it (only as much as it moves across the view)
+                if (speed > 1.2f && la > 1e-3f && thin < 0.5f)
+                {
+                    float across = Math.Min(la / speed, 1f);
+                    float tl = halfW * 2f * Math.Min((speed - 1.2f) / 2.5f, 1f) * 1.7f * across;
+                    if (tl > halfW * 0.4f) tailPts.Add(new TailPt { P = p, A = a, B = b, N = nrm, HalfW = halfW, HalfL = halfL, Len = tl, Ox = ox, Thin = thin, Q = drawn });
+                }
                 lx = Math.Min(lx, p.x); ly = Math.Min(ly, p.y); lz = Math.Min(lz, p.z);
                 hx = Math.Max(hx, p.x); hy = Math.Max(hy, p.y); hz = Math.Max(hz, p.z);
                 drawn++;
             }
             drawn = AddStreams(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);
+            drawn = AddTails(drawn);
+            if (puffsNow > puffsDrawnMax) puffsDrawnMax = puffsNow;
+            drawn = AddWaterDrops(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);    // the rinse's spray
+            drawn = AddGoo(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);           // slime off organs that fell out
+            drawn = AddStrands(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);       // sinew between parts coming off
+            drawn = AddHaze(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);          // the mist of a blast
+            drawn = AddBubbles(cam, drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);       // at the lips of someone choking
+            drawn = AddBody(drawn, ref lx, ref ly, ref lz, ref hx, ref hy, ref hz);               // blood going over an edge in one body
             if (drawn == 0) { HideOwnDrops(); return; }
             // quads used last frame and not now: collapsed to nothing (the rest still are)
             var corner = new Vector3(lx, ly, lz);
@@ -203,9 +238,51 @@ internal sealed partial class FlowCore
         mUv2[i] = new Vector2(ox, thin);
     }
 
+    // (182, owner: "when his head crushes/deforms from a shotgun blast, a thing of blood drips from mid air straight downwards where he originally was standing")
+    // When very many drops land at once the game puts some off (Drop.Held: they stop where they are, neither falling nor ageing, till it is their turn).
+    // One that had hit HIM is looked at again a moment later, and if he has fallen away meanwhile it waited for ever (log: two drops in the air for 90 s
+    // with nothing else going on): it hung there, drawn as falling. Such a one is let go after a third of a second: it falls on and lands.
+    private readonly Dictionary<(int, int, int), (float At, int Times)> dropHeld = new();
+    private readonly List<(int, int, int)> dropHeldOld = new();
+    private float dropHeldTidy;
+    private int dropHeldErrors, heldFreedSL, heldMostSL;
+    private static (int, int, int) PlaceKey(UnityEngine.Vector3 p) => (BitConverter.SingleToInt32Bits(p.x), BitConverter.SingleToInt32Bits(p.y), BitConverter.SingleToInt32Bits(p.z));
+    private unsafe void FreeHeldDrops(BloodDroplets bd)
+    {
+        var arr = bd.drops;
+        int n = Math.Min(bd.count, arr != null ? arr.Length : 0), held = 0;
+        float now = Time.time;
+        if (dropHeld.Count > 0 && (now >= dropHeldTidy || now < dropHeldTidy - 2f))
+        {
+            dropHeldTidy = now + 1f;
+            dropHeldOld.Clear();
+            foreach (var kv in dropHeld) if (now - kv.Value.At > 2f || now < kv.Value.At) dropHeldOld.Add(kv.Key);
+            foreach (var k in dropHeldOld) dropHeld.Remove(k);
+        }
+        if (n <= 0) return;
+        BloodDroplets.Drop* raw = rawDrops > 0 ? (BloodDroplets.Drop*)((byte*)arr.Pointer + IntPtr.Size * 4) : null;
+        for (int i = 0; i < n; i++)
+        {
+            if (raw != null && raw[i].Held == 0) continue;
+            var d = raw != null ? raw[i] : arr[i];
+            if (d.Held == 0) continue;
+            held++;
+            var k = PlaceKey(d.P);
+            if (!dropHeld.TryGetValue(k, out var h)) { dropHeld[k] = (now, 0); continue; }
+            if (now - h.At < (h.Times == 0 ? 0.35f : 0.12f)) continue;
+            d.Held = 0;
+            if (h.Times > 0) d.Life = 0f;                            // (put off again right there: it goes)
+            if (raw != null) raw[i] = d; else arr[i] = d;
+            dropHeld[k] = (now, h.Times + 1);
+            heldFreedSL++;
+        }
+        heldMostSL = Math.Max(heldMostSL, held);
+    }
+
     // the first n elements of a managed array into an il2cpp one: one memory copy (header: klass,
     // monitor, bounds, length = 4 pointers on 64-bit; checked once by RawArraysOk), else element by element
-    private static unsafe void CopyIn<T>(T[] src, Il2CppStructArray<T> dst, int n) where T : unmanaged
+    // (T and U: the same vector, ours and Unity's)
+    private static unsafe void CopyIn<T, U>(T[] src, Il2CppStructArray<U> dst, int n) where T : unmanaged where U : unmanaged
     {
         if (n <= 0) return;
         if (rawArrays > 0)
@@ -213,15 +290,15 @@ internal sealed partial class FlowCore
             long bytes = (long)n * sizeof(T);
             fixed (T* s = src) Buffer.MemoryCopy(s, (byte*)dst.Pointer + IntPtr.Size * 4, bytes, bytes);
         }
-        else for (int i = 0; i < n; i++) dst[i] = src[i];
+        else for (int i = 0; i < n; i++) dst[i] = System.Runtime.CompilerServices.Unsafe.As<T, U>(ref src[i]);
     }
 
-    private static unsafe void RawArraysOk(Il2CppStructArray<Vector3> a)
+    private static unsafe void RawArraysOk(Il2CppStructArray<UnityEngine.Vector3> a)
     {
         if (rawArrays != 0 || a.Length < 2) return;
         var probe = new Vector3(1.25f, -2.5f, 3.75f);
         *(Vector3*)((byte*)a.Pointer + IntPtr.Size * 4 + sizeof(Vector3)) = probe;
-        rawArrays = a[1] == probe ? 1 : -1;
+        rawArrays = (Vector3)a[1] == probe ? 1 : -1;
         a[1] = default;
         Plugin.L.LogInfo($"Sanguine: droplet mesh {(rawArrays > 0 ? "copied in one go" : "copied element by element (memory layout differs)")}");
     }
@@ -247,6 +324,7 @@ internal sealed partial class FlowCore
     private int AddStreams(Vector3 cam, int drawn, ref float lx, ref float ly, ref float lz, ref float hx, ref float hy, ref float hz)
     {
         int pieces = 0, flow = 0;
+        joinedQ.Clear();
         if (streamPts.Count < 2) return drawn;
         // same age (a splash's finger, launched in one go): the one further along its motion last,
         // as an older drop would be, so it is found as the one ahead
@@ -299,22 +377,35 @@ internal sealed partial class FlowCore
             a = new Vector3(a.x / la, a.y / la, a.z / la);
             var b = Cross(nrm, a);
             float halfW = Math.Min(s0.HalfW, s1.HalfW) * StreamWidth;
+            if (drawn + 1 >= dropCap) break;
             s0.Joined = true; streamPts[i] = s0;
             s1.Joined = true; s1.HasUp = true; streamPts[best] = s1;
             if (!spurt) flow++;
             float halfL = la * 0.5f;
             float ox = (s0.Ox + s1.Ox) * 0.5f;
             float thin = (s0.Thin + s1.Thin) * 0.5f;
+            // (123) pinched in the middle, the more the farther apart its drops are: a jet breaking up into drops (owner: a cut
+            // neck's spurts were rods between balls, "should be more droplet shaped"). Two pieces, s0's end to the neck, the neck
+            // to s1's; u = 0 everywhere: the shader only rounds it across (a tube), not at the ends
+            float gapL = MathF.Sqrt(ex * ex + ey * ey + ez * ez);
+            float reachHere = spurt ? Math.Clamp(Math.Max(s0.Speed, s1.Speed) * 0.04f, 0.03f, 0.07f) : Math.Clamp(Math.Max(s0.Speed, s1.Speed) * 0.04f, 0.02f, 0.05f);
+            float neck = halfW * (0.85f - 0.5f * Math.Clamp(gapL / reachHere, 0f, 1f));
             int o = drawn * 4;
-            // u = 0 everywhere: the shader only rounds it across (a tube), not at the ends
             SetDropVertex(o,     mid, a, b, -halfL, -halfW, nrm, 0f, -1f, ox, thin);
+            SetDropVertex(o + 1, mid, a, b,  0f,    -neck,  nrm, 0f, -1f, ox, thin);
+            SetDropVertex(o + 2, mid, a, b,  0f,     neck,  nrm, 0f,  1f, ox, thin);
+            SetDropVertex(o + 3, mid, a, b, -halfL,  halfW, nrm, 0f,  1f, ox, thin);
+            o += 4;
+            SetDropVertex(o,     mid, a, b,  0f,    -neck,  nrm, 0f, -1f, ox, thin);
             SetDropVertex(o + 1, mid, a, b,  halfL, -halfW, nrm, 0f, -1f, ox, thin);
             SetDropVertex(o + 2, mid, a, b,  halfL,  halfW, nrm, 0f,  1f, ox, thin);
-            SetDropVertex(o + 3, mid, a, b, -halfL,  halfW, nrm, 0f,  1f, ox, thin);
+            SetDropVertex(o + 3, mid, a, b,  0f,     neck,  nrm, 0f,  1f, ox, thin);
             lx = Math.Min(lx, mid.x); ly = Math.Min(ly, mid.y); lz = Math.Min(lz, mid.z);
             hx = Math.Max(hx, mid.x); hy = Math.Max(hy, mid.y); hz = Math.Max(hz, mid.z);
-            drawn++;
+            drawn += 2;
             pieces++;
+            joinedQ.Add(s0.Q);
+            joinedQ.Add(s1.Q);
         }
         // drops in a stream: shrunk round their centre to a little over the band's width
         foreach (var s in streamPts)
@@ -330,6 +421,64 @@ internal sealed partial class FlowCore
         }
         if (pieces > streamPiecesMax) streamPiecesMax = pieces;
         if (flow > streamFlowMax) streamFlowMax = flow;
+        return drawn;
+    }
+
+    private int puffsDrawnMax, puffsNow;
+
+    private bool GamePuff(BloodDroplets.Drop d, Vector3 cam, ref float lx, ref float ly, ref float lz, ref float hx, ref float hy, ref float hz, int drawn)
+    {
+        Vector3 p = d.P;
+        var to = cam - p;
+        float dist = to.magnitude;
+        if (dist < 0.25f || dist > 30f || float.IsNaN(dist)) return false;
+        float t = Math.Clamp(d.Age / Math.Max(d.Life, 0.05f), 0f, 1f);
+        float half = Math.Clamp(d.Diameter * 0.55f, 0.012f, 0.05f) * (0.7f + 0.8f * (1f - (1f - t) * (1f - t)));
+        float dens = 0.07f * MathF.Pow(1f - t, 1.3f);
+        if (dens < 0.004f) return false;
+        var nrm = to / dist;
+        var a = Unit(Vector3.Cross(nrm, Vector3.up) + new Vector3(1e-4f, 0f, 0f));
+        var b = Cross(nrm, a);
+        float seed = d.Life * 97.13f + d.Source * 0.618f;
+        float ox = 3.02f + 0.9f * (seed - MathF.Floor(seed));         // (its specks keep their places frame to frame)
+        int o = drawn * 4;
+        SetDropVertex(o,     p, a, b, -half, -half, nrm, -half, -half, ox, dens);
+        SetDropVertex(o + 1, p, a, b,  half, -half, nrm,  half, -half, ox, dens);
+        SetDropVertex(o + 2, p, a, b,  half,  half, nrm,  half,  half, ox, dens);
+        SetDropVertex(o + 3, p, a, b, -half,  half, nrm, -half,  half, ox, dens);
+        lx = Math.Min(lx, p.x - half); ly = Math.Min(ly, p.y - half); lz = Math.Min(lz, p.z - half);
+        hx = Math.Max(hx, p.x + half); hy = Math.Max(hy, p.y + half); hz = Math.Max(hz, p.z + half);
+        puffsNow++;
+        return true;
+    }
+
+    // ---- (123) droplets: a fast drop not in a stream gets a tail tapering off behind it (a teardrop) ----
+    private struct TailPt { public Vector3 P, A, B, N; public float HalfW, HalfL, Len, Ox, Thin; public int Q; }
+    private readonly System.Collections.Generic.List<TailPt> tailPts = new();
+    private readonly System.Collections.Generic.HashSet<int> joinedQ = new();
+    private int tailsMax;
+
+    private int AddTails(int drawn)
+    {
+        int made = 0;
+        foreach (var t in tailPts)
+        {
+            if (drawn >= dropCap) break;
+            if (joinedQ.Contains(t.Q)) continue;                 // in a stream: its pieces join it instead
+            // from inside the bead's back (where it is still most of its width) out to a thin end
+            float from = -t.HalfL * 0.55f, to = -(t.HalfL + t.Len);
+            float w0 = t.HalfW * 0.78f, w1 = t.HalfW * 0.12f;
+            // a little behind the bead's middle (the bead is drawn at its middle's depth: the same depth fought where they overlap)
+            var pb = t.P - t.N * (t.HalfW * 0.6f);
+            int o = drawn * 4;
+            SetDropVertex(o,     pb, t.A, t.B, to,   -w1, t.N, 0f, -1f, t.Ox, t.Thin);
+            SetDropVertex(o + 1, pb, t.A, t.B, from, -w0, t.N, 0f, -1f, t.Ox, t.Thin);
+            SetDropVertex(o + 2, pb, t.A, t.B, from,  w0, t.N, 0f,  1f, t.Ox, t.Thin);
+            SetDropVertex(o + 3, pb, t.A, t.B, to,    w1, t.N, 0f,  1f, t.Ox, t.Thin);
+            drawn++;
+            made++;
+        }
+        if (made > tailsMax) tailsMax = made;
         return drawn;
     }
 
@@ -361,11 +510,11 @@ internal sealed partial class FlowCore
         while (cap < n) cap *= 2;
         dropCap = cap;
         dropsInMesh = 0;                                   // new arrays: all zero, every quad collapsed
-        dropPos = new Il2CppStructArray<Vector3>(cap * 4);
-        dropNor = new Il2CppStructArray<Vector3>(cap * 4);
-        dropTan = new Il2CppStructArray<Vector4>(cap * 4);
-        dropUv = new Il2CppStructArray<Vector2>(cap * 4);
-        dropUv2 = new Il2CppStructArray<Vector2>(cap * 4);
+        dropPos = new Il2CppStructArray<UnityEngine.Vector3>(cap * 4);
+        dropNor = new Il2CppStructArray<UnityEngine.Vector3>(cap * 4);
+        dropTan = new Il2CppStructArray<UnityEngine.Vector4>(cap * 4);
+        dropUv = new Il2CppStructArray<UnityEngine.Vector2>(cap * 4);
+        dropUv2 = new Il2CppStructArray<UnityEngine.Vector2>(cap * 4);
         mPos = new Vector3[cap * 4];
         mNor = new Vector3[cap * 4];
         mTan = new Vector4[cap * 4];
@@ -422,9 +571,9 @@ internal sealed partial class FlowCore
     {
         string s = dropMat == null ? "flying droplets: game's look (no shader)"
                  : dropsBroken ? "flying droplets: game's look (failed)"
-                 : FluidDropsWanted ? $"flying droplets drawn as fluid, most at once {dropsDrawnMax} (stream pieces {streamPiecesMax}, of them wound drips pouring {streamFlowMax}; far drops drawn in part {dropsThinned})"
+                 : FluidDropsWanted ? $"flying droplets drawn as fluid, most at once {dropsDrawnMax} (stream pieces {streamPiecesMax}, of them wound drips pouring {streamFlowMax}; far drops drawn in part {dropsThinned}; droplets with tails {tailsMax}; the game's puffs where shots go in drawn as specks {puffsDrawnMax}; the game's drops waiting to land at most {heldMostSL}, left hanging and let go {heldFreedSL})"
                  : "flying droplets: game's look";
-        dropsDrawnMax = streamPiecesMax = streamFlowMax = dropsThinned = 0;
+        dropsDrawnMax = streamPiecesMax = streamFlowMax = dropsThinned = tailsMax = puffsDrawnMax = heldMostSL = heldFreedSL = 0;
         return s;
     }
 }

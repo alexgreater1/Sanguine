@@ -15,6 +15,7 @@ Shader "Hidden/CarlFlow/Mop"
 
         CGPROGRAM
         #pragma surface surf Mop vertex:vert noforwardadd novertexlights nolightmap nodynlightmap nodirlightmap
+        #pragma skip_variants INSTANCING_ON
         #pragma target 3.5
         #include "UnityPBSLighting.cginc"
         #include "CarlFlowRoom.cginc"   // AirLight
@@ -66,6 +67,7 @@ Shader "Hidden/CarlFlow/Mop"
         {
             Unity_GlossyEnvironmentData g = UnityGlossyEnvironmentSetup(0.8, data.worldViewDir, s.Normal, half3(0.02, 0.02, 0.02));
             gi = UnityGlobalIllumination(data, 1.0, s.Normal, g);
+            gi.indirect.diffuse = ProbeFix(gi.indirect.diffuse);
         }
 
         float Hash11(float x) { return frac(sin(x * 91.3458) * 47453.5453); }

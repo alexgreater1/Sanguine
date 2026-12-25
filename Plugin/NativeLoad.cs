@@ -31,11 +31,8 @@ internal static unsafe class NativeLoad
 
     private static IntPtr fn;
 
-    public static Shader LoadShader(AssetBundle bundle, string assetName, string shaderName)
+    private static IntPtr Fn()
     {
-        var found = UnityEngine.Shader.Find(shaderName);
-        if (found != null) return found;
-
         if (fn == IntPtr.Zero)
         {
             foreach (var n in Names)
@@ -45,14 +42,35 @@ internal static unsafe class NativeLoad
             }
             if (fn == IntPtr.Zero) throw new Exception("this game build has no AssetBundle.LoadAsset native function");
         }
+        return fn;
+    }
 
+    /// <summary>Any asset of the bundle by name and il2cpp type: its object's pointer (0 if not found). Wrap it (new T(ptr)), never cast.</summary>
+    public static IntPtr LoadObject(AssetBundle bundle, string assetName, Il2CppSystem.Type il2cppType)
+    {
+        var f = Fn();
+        IntPtr result;
+        fixed (char* chars = assetName)
+        {
+            var span = new SpanWrapper { Begin = chars, Length = assetName.Length };
+            result = ((delegate* unmanaged[Cdecl]<IntPtr, SpanWrapper*, IntPtr, IntPtr>)f)(bundle.GetCachedPtr(), &span, il2cppType.Pointer);
+        }
+        return result == IntPtr.Zero ? IntPtr.Zero : IL2CPP.il2cpp_gchandle_get_target(result);
+    }
+
+    public static Shader LoadShader(AssetBundle bundle, string assetName, string shaderName)
+    {
+        var found = UnityEngine.Shader.Find(shaderName);
+        if (found != null) return found;
+
+        var f = Fn();
         IntPtr self = bundle.GetCachedPtr();
         IntPtr type = Il2CppType.Of<Shader>().Pointer;
         IntPtr result;
         fixed (char* chars = assetName)
         {
             var span = new SpanWrapper { Begin = chars, Length = assetName.Length };
-            result = ((delegate* unmanaged[Cdecl]<IntPtr, SpanWrapper*, IntPtr, IntPtr>)fn)(self, &span, type);
+            result = ((delegate* unmanaged[Cdecl]<IntPtr, SpanWrapper*, IntPtr, IntPtr>)f)(self, &span, type);
         }
 
         // Once loaded, the shader is also registered by name: prefer that lookup, since it
