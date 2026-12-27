@@ -1,5 +1,7 @@
 # Sanguine – fluid blood for Project C.A.R.L.
 
+**English** | [Русский](README.ru.md)
+
 A BepInEx 6 (IL2CPP) mod that replaces the game's flat floor blood pools with a real-time GPU fluid,
 modelled on Hemoflow for Grey Meat. Blood that lands on the floor becomes a thin simulated liquid
 layer. It spreads, runs down ramps and steps, drains off ledges, clots, oxidises from scarlet to garnet,
@@ -13,8 +15,8 @@ Needs BepInEx 6 (IL2CPP) already set up for Project C.A.R.L.
 Drag the `Sanguine` folder (or just `Sanguine.dll`) into `<Project Carl>\BepInEx\plugins\`. That's it:
 the shaders are built into the DLL.
 
-**Maps (optional, a separate download):** `Sanguine-Maps.zip` holds Sanguine's own maps, *Last Stop* (a gas station
-at night), *Plant 4* (a slaughterhouse), *Night Shift* (a steel works), *Hard Hat Area* (a building site by day), *Mind the Gap* (a subway station), *Toe Tag* (a large two-storey hospital at sunset) and *Slay Bells* (a little ski town in the blue twilight of Christmas morning, the first sun just up, under a mountain with a log lodge on its top, in soft snow you and the CARLs sink into: the biggest of them). Unzip it into the game folder so the files land in
+**Maps (optional, a separate download):** `Sanguine-Maps.zip` holds Sanguine's own maps, *Pit Stop* (a gas station
+at night), *Plant 4* (a slaughterhouse out in the country, late on a hot afternoon), *Night Shift* (a steel works), *Hard Hat Area* (a building site on a hill over the city, at golden hour), *Mind the Gap* (a grand old subway station: a stained glass roof, mosaics, and a wisteria that has taken over its far end), *Toe Tag* (a large two-storey hospital at sunset), *Slay Bells* (a little ski town at Christmas under a mountain with a log lodge on its top, in soft snow you and the CARLs sink into: the biggest of them; its day goes round as you play, from the first sun to a night of northern lights), *Last Resort* (an island resort whose day goes round as you play, with sharks, a hippo, a volcano and a surfboard), *Pier Pressure* (a carnival on a pier at dusk; its big switch turns it into a nightmare) and *Event Horizon* (an outpost on a planet that is falling into a black hole). Unzip it into the game folder so the files land in
 `BepInEx\plugins\SanguineMaps\`. They need Sanguine itself; without them Sanguine is ~30 MB. To use only the maps, set *Sanguine does* to *Maps only* (below).
 
 ## Settings in the game
@@ -85,6 +87,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `SpatterAmount` | While all blood is fluid: how big and splashy the game's own drop splats, mist and body prints are on floors (1 = as the game draws them, default 1.5, 0 = none) |
 | `AtlasSize` / `TileRes` / `TileSize` | Memory vs detail. Default 2048 / 128 / 1 m = 256 one-metre tiles at 7.8 mm cells, ~280 MB VRAM |
 | `KeepFrameRate` | When the frame rate drops, reflections in pools and the shadows of torn flesh are left out for as long as that really helps (default on) |
+| `MapDetail` | How much of this mod's maps is drawn: `Auto` (everything, less only while frames are slow), `Full`, `Less` or `Least` (for slower computers) |
 | `SleepStillBlood` | Blood that has come to rest isn't simulated until something disturbs it; it still dries and darkens (default on: much faster with a lot of blood) |
 | `Thickness`, `FrontDepth`, `MobilityPower`, `YieldDepth` | How viscous the blood is (`Thickness` 4 = real blood, flowing 4x slower than runny blood). Thicker also holds together: smaller, taller pools, drops landing as beads, walls holding on, up to jelly-like blobs at 25; thinner runs out flat like water (0.25) |
 | `DryingSpeed` | Multiplier on how fast blood clots, skins over, darkens and dries (0 = stays fresh forever; 1 = about 3 minutes, 10 = about 20 seconds) |
@@ -94,6 +97,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `MouthBlood` | Wounded bodies bring blood up out of the mouth: lung and airway wounds make them cough it up (frothy), a wounded stomach or upper gut makes them vomit it in gushes; unconscious and freshly dead bodies let it run out of the mouth (0 = off, up to 3) |
 | `VomitBlood` | Stomach and upper gut wounds vomit blood (on by default; off = coughing only) |
 | `Choking` | Someone with a wounded lung or windpipe who still breathes gets blood in the throat: it bubbles at the lips with each breath, gurgles, gets spluttered up and runs down the cheek, most of all lying face up (0 = off, up to 3; needs `MouthBlood`) |
+| `ChokingSounds`, `SuckingSounds`, `FlySounds`, `FurnaceSound`, `DripSounds` | How loud the gurgling of a choking CARL and the hiss of a hole in his chest are (both 0: off; 1 = as they used to be), the flies at the slaughterhouse (0.3) and the steel works' furnace (1) and the dripping water in the subway (1) are; 0 = silent |
 | `BlastSpray` | What a shotgun or a blast sprays out of a body: droplets out of the entries and exits, a cloud of mist, specks on everything near (0 = only the game's own, up to 4) |
 | `FallSplatter` | Bodies hitting the ground or a wall hard (falls, throws) burst blood: a smeared pool, streaks flung across the floor and drops thrown out, more the harder they land (0 = off, up to 3) |
 | `FleshChunks`, `FleshChunkThrow`, `FleshChunksKept` | Big wounds and very hard falls throw out bits of flesh (brain and bone too out of heads): they stick to walls, slide down leaving trails, drop off and lie there. How many (0 = off, up to 3), how far they fly, and how many lie around at once |
@@ -121,6 +125,14 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `FollowColorMod` | With CARL Blood Colors installed, the fluid takes the colour picked there (presets, Rainbow, custom), live |
 | `CeilingBlood` | Blood thrown up onto ceilings and undersides sticks, gathers into hanging drops and drips onto the floor |
 | `WallSpray` | The fine spray on walls and ceilings: small drops, and what bigger ones throw on from where they hit, are fine marks with tails, 1-8 mm (default 1; 0 = off: round blobs) |
+| `WaterMirrors` | The water on this mod's maps (sea, pools, ponds, puddles) mirrors what stands over it, you too, shimmering with its ripples (on; off = a bit faster) |
+| `BloodOnMovingThings` | Machines, rides, doors and loose things have fluid blood of their own: it runs down them whichever way they tilt, drips off and dries (on; off = painted on) |
+| `BleedDelay` | Smaller wounds are pale for a second or two before blood wells up in them; heavy ones bleed at once (1; 0 = all at once, up to 3) |
+| `ClingingBlood` | Strings of blood where a wet hand, foot or side is lifted off something, and drops that hang from fingertips, chin and toes (1; 0 = off, up to 3) |
+| `HandPrints` | His bloody hands leave prints, and lines where they are dragged (on) |
+| `BloodClots` | Wounds that have bled for a while grow dark clots that hang out of them and drop off (1; 0 = off, up to 3) |
+| `SteamingBlood` | Fresh blood steams where it is cold: the ski town outdoors, the slaughterhouse's cold room (1; 0 = off, up to 2) |
+| `BloodBalls` | Where things weigh little, blood gathers into wobbling balls (on) |
 | `WallBlood`, `WallStick` | Blood on walls: specks cling, bigger splashes run down in streaks and drip onto the floor; how deep blood must gather before it runs |
 | `ClotSeconds`, `Evaporation`, `DryRate`, `OxidiseSeconds` | How fast it stops, darkens and dries |
 | `SerumSeparation` | Pools left standing well past clotting push out a ring of clear, straw-yellow serum round their edge (0 = off, 2 = strong) |
@@ -130,6 +142,7 @@ After the first launch: `BepInEx\config\carlflow.bloodfluid.cfg`
 | `Shine`, `Variation` | Wet reflections and glints; natural variation across a pool (0 = flat colour) |
 | `PoolThickness`, `PoolRoundness` | How thick pools look (about 3 mm) and how round their rims are |
 | `Relief` | Tiny floor unevenness that gives pools uneven, natural outlines |
+| `PoolLobes` | Pools spread evenly in uneven lobes that run together, as blood on moving things does (on; off = rounder, with thin tendrils) |
 | `PoolTendrils` | Pools reach out in tendrils as they spread, and big gushes throw short fingers outward (0 = round pools) |
 | `SplatterVariation` | Random drop sizes and satellite droplets (0 = drops exactly as the game reports them) |
 | `FluidDroplets`, `DropletSize` | While all blood is fluid, blood flying through the air is drawn as the same fluid as the pools (glossy beads stretched along their motion) instead of the game's droplet particles; how big, as a multiple of their real size (default 2) |
@@ -179,3 +192,8 @@ Look in `BepInEx\LogOutput.log` for lines starting with `Sanguine`. If anything 
 turns itself off, and restores the game's normal blood.
 
 Credit: simulation approach and look inspired by **Hemoflow** by ohhellomate.
+
+Snow footsteps: recorded by **Corsica_S**, cut into single steps by **Iwan Gabovitch** (qubodup) and published on
+[OpenGameArt](https://opengameart.org/content/41-snow-shoe-steps), CC0.
+
+Rain, thunder, cicadas, flies and the windmill's creak: recorded by **Joseph Sardin**, [BigSoundBank](https://bigsoundbank.com), CC0.

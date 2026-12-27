@@ -1,6 +1,8 @@
 # Sanguine: a guide to what it does
 
-Sanguine adds fluid blood, new wounds and seven maps to Project C.A.R.L.
+**English** | [Русский](GUIDE.ru.md)
+
+Sanguine adds fluid blood, new wounds and ten maps to Project C.A.R.L.
 This page shows what there is to try. Every setting is explained in the [README](README.md).
 
 ## Start here
@@ -10,7 +12,7 @@ This page shows what there is to try. Every setting is explained in the [README]
 3. For the maps, also unzip `Sanguine-Maps.zip` into the game folder. They show up in the game's own map list.
 4. In the game, open **Settings > Gore** and scroll down to **Sanguine**.
 
-**Only want part of it?** The first row there, *Sanguine does*, has four choices. They apply when the next level loads:
+**Only want part of it?** The first row there, *Sanguine does*, has four choices. They apply right away; the blood and gore already there is cleared:
 
 | Choice | What you get |
 |---|---|
@@ -21,7 +23,7 @@ This page shows what there is to try. Every setting is explained in the [README]
 
 The maps need Sanguine installed, whichever you choose. With the gore off, the machines still work, but things only Sanguine's gore can do (peeling skin, pulling out intestines) are left out.
 
-**Game slow?** Keep *Drop extras when slow*, *Still blood sleeps* and *Skip blood out of sight* on, and lower *Flesh chunks kept* and *Organs kept*.
+**Game slow?** Keep *Drop extras when slow*, *Still blood sleeps* and *Skip blood out of sight* on, set *Map detail* to *Less* or *Least*, and lower *Flesh chunks kept* and *Organs kept*.
 
 ## See it
 
@@ -59,7 +61,7 @@ All of them can be changed in the menu.
 **Guns**
 - Every bullet leaves its own hole. Shoot the same spot again and it gets wider and deeper.
 - A shotgun close up tears the body open or takes an arm or leg off. Along the skin, it peels the skin back in a flap.
-- Heads lose the part you hit. Teeth get knocked out, and jaws can be torn loose.
+- Heads lose the part you hit. Teeth get knocked out, and jaws can be torn loose. A jaw breaks where you hit it.
 - A hole in the chest over a lung sucks air with each breath.
 
 **Blades and blunt weapons**
@@ -74,6 +76,8 @@ All of them can be changed in the menu.
 - Loose skin can be grabbed and torn off.
 
 **Everything else**
+- Torn-off arms and legs look like what took them off: a bullet, a shotgun, a blast, a fall or a machine.
+- Animals in the newest game version bite pieces out of him, the bigger the animal the bigger the piece. The pieces come off in their jaws on strings of meat, and they eat him down to the bone.
 - Ropes and winches pull parts off in stages, and a head can bring its spine along.
 - Falls get worse with height, up to bursting apart.
 - Burns blister, peel and char. Explosions, the hydraulic press and hanging have their own effects too.
@@ -85,54 +89,97 @@ Every map has a hidden **Token**. Look at it from close by to find it. Each one 
 Windows break into real shards of glass, whether you shoot them or throw a CARL through.
 The machines can hurt you too, but only while the game's own *player injuries* are on. *Map hazards hurt you* turns that off.
 
-### Last Stop: a gas station at night
-![Last Stop](docs/guide/map_gasstation.png)
+### Pit Stop: a gas station on a rainy night
+![Pit Stop](docs/guide/map_gasstation.png)
 - Shoot the pumps, propane tanks and fuel cans: they leak, catch fire and blow up. Spilt fuel burns too.
 - Throw a CARL through the windows.
+- Cars drive past on the road. Put a CARL in their way, shoot a driver, or call a bad one at the post by the road.
+- Anyone sliding down the road loses skin and leaves a red trail.
+- Shoot the transformer on the power pole: the wire comes down, still live. The lever on the pole switches it off.
+- The vending machines take your money. Keep pressing and one falls over.
+- It rains, with lightning now and then. You can switch the rain off or turn its sound down in the menu.
+- The rain slowly washes blood off the ground, much faster in the puddles, which turn red. Blood under the roofs stays. (Menu: "Rain washes blood away".)
 
-### Plant 4: a slaughterhouse
+### Plant 4: a slaughterhouse in the middle of nowhere
 ![Plant 4](docs/guide/map_slaughterhouse.png)
 - Hang a CARL on one of the moving hooks.
 - Push him into the band saw, the scald tank or the grinder.
+- Walk into the dead cornfield beside it. Somebody is standing in there.
+- The cicadas, flies and the windmill can be turned down in the menu (the flies have a setting of their own).
 
 ### Night Shift: a steel works
 ![Night Shift](docs/guide/map_factory.png)
 - Start the conveyor into the press, the crusher, the shredder and the big fan at their own controls.
-- The casting pit, the furnace and the ladle are full of molten metal.
+- The casting pit, the furnace and the ladle are full of molten metal, and the furnace is pouring. Hold him in the stream.
+- Go out to the rail across the yard for the view over the canal. He fits over the railing.
 
-### Hard Hat Area: a building site by day
+### Hard Hat Area: a building site over the city, at golden hour
 ![Hard Hat Area](docs/guide/map_construction.png)
 - Bare steel bars, a lift shaft, a table saw, a concrete mixer and wet concrete.
 - The crane's remote: the red button drops the load, the left stick lets you drive the crane.
+- Go up to the top floor and look west: the sun sets over a river and its bridge, with hot-air balloons and a big flock of starlings.
 
 ### Mind the Gap: a subway station
 ![Mind the Gap](docs/guide/map_subway.png)
+- Go up to the ticket hall: a stained glass roof throws its colours on the floor, and the ceilings beside it show the stars.
+- Walk the tunnels: sunlight falls through the street gratings into still, dripping water. Somebody lives in the passage between them.
+- At the north end of the platform the roof has fallen in under an old skylight, and a wisteria has grown in with the morning sun: blossom overhead, ferns, a pool and butterflies. The plants bend under your feet and turn red where someone bleeds on them.
 - An express train comes through. Send it early with the key on the platform, or stop it with the red handle.
 - The third rails are live, and the escalator has teeth.
 
 ### Toe Tag: a hospital at sundown
 ![Toe Tag](docs/guide/map_morgue.png)
-- Upstairs, the operating robot straps a CARL down. Pick operations on its touch screen, or choose **DO IT YOURSELF** to work it by hand.
-- It has 13 tools: saw, scalpel, gripper, drill, two injections, claw, cauterizer, acid, liquid nitrogen, stapler, hammer and defibrillator.
+- Upstairs, the operating robot straps a CARL down. Pick operations on its touch screen, or choose **DO IT YOURSELF** to work it by hand. **TURN TABLE** turns the whole table with him on it: onto his side, his front, head up, head down, or round and round. **HANG HIM** hangs him up by his feet or his hands.
+- It has 13 tools: saw, scalpel, gripper, drill, two injections, claw, cauterizer, acid, liquid nitrogen, stapler, hammer and defibrillator. The acid spreads by itself and dissolves him down to his bones, until nothing is left.
 - Also try the lift, the cremator, the laundry's ironer and the MRI magnet.
+- Across the road there is a field of flowers, with a pond and a swing under a willow. Press the swing to sit a CARL on it, then press again to push him.
 
-### Slay Bells: a ski town on Christmas morning
+### Slay Bells: a ski town at Christmas
 ![Slay Bells](docs/guide/map_snow.png)
+- Its day goes round while you play, from the first sun to a night of northern lights. *Island, ski town: time of day* sets what it begins with.
 - The snow is soft: you sink in, leave tracks and push it along in front of you.
 - Ride the ski lift to the lodge, then come down by sled. There is also a giant snowball and an avalanche siren.
 - Drive the snow groomer, or use the wood chipper and the snow blower.
 - The ice on the pond breaks, icicles fall, and some of the presents explode.
 - Santa hats can be put on CARLs.
 
+### Last Resort: a tropical island resort
+![Last Resort](docs/guide/map_resort.png)
+- Its day goes round too, and something happens on the far beach after sunset.
+- Sharks in the sea, piranhas in the river, a hippo in its pool; in the jungle poison frogs, a temple full of traps, a rope bridge and a man-eating plant.
+- Drive the speedboat, the jet ski, the golf buggy and the seaplane yourself, and surf the big waves that break all round the island.
+- The hotel has a spa, a sauna, a kitchen and a pool drain. None of them is safe.
+- The volcano erupts, and the siren on the beach calls a tidal wave.
+
+### Pier Pressure: a carnival on a pier
+![Pier Pressure](docs/guide/map_pier.png)
+- The big switch in the square turns the whole place into a nightmare.
+- A roller coaster, a big wheel, a drop tower, a human cannon, a merry-go-round, bumper cars, a swinging ship and a spinning drum.
+- Games: knife throwing, the high striker, a dunk tank (water, piranhas, acid or oil), whack-a-CARL and a giant claw machine.
+- A magician, a ghost train, a big top with a lion, and a mirror maze that really shows you.
+- In the nightmare, something swims under the pier.
+
+### Event Horizon: an outpost on a planet falling into a black hole
+![Event Horizon](docs/guide/map_planet.png)
+- Things weigh little, and blood gathers into balls. The gravity machine in the main hall can switch gravity off, or turn it up far too high.
+- Sharp crystals, acid pools, geysers and a rift full of lava.
+- Every machine has a stand with buttons beside it. In the station: an airlock that can be pumped empty, a plug in the hangar wall, a centrifuge, lasers, a rail gun, cloning tubes, a teleporter, a pressure chamber, and a small black hole.
+- Outside: a rocket (he can ride on its nose), a robot arm you drive yourself, meteors, and visitors in a saucer. There is a jetpack for you and one for him: hold jump in the air to fly.
+- Stay away from the eggs in the den. What comes out of them grows, and it uses the vents.
+- Something lives under the dust, and something else behind the stone gate.
+- It is best not to touch anything in the greenhouse.
+
 ## Driving machines yourself
 
-The surgeon, the crane and the groomer can be driven by hand. **X** hands them back.
+The surgeon, the crane, the groomer and everything that drives, floats or flies on the island can be driven by hand. **X** hands them back.
 
 | | Keys |
 |---|---|
-| Surgeon | Mouse: move. Left button: work. Right button: closer. Wheel or number keys: tool. Q / E: turn the blade. L: lights |
+| Surgeon | Mouse: move. Left button: work. Right button: closer. Wheel or number keys: tool. Q / E: turn the blade. T: turn him over. Arrow keys: turn and tilt the table. L: lights |
 | Crane | W A S D: move. E / Q or wheel: up and down. Shift: faster. Left button: let go. R: next load. V: view |
 | Groomer | W A S D: drive. Shift: faster. Left button: horn. V: view |
+| Robot arm | A / D: turn. W / S: out and in. Q / E: up and down. Shift: faster. Left button: claw. Right button: squeeze |
+| Speedboat, jet ski, golf buggy | W A S D: drive. Shift: faster. Left button: tie the nearest CARL on. Space: horn. V: view |
 
 In VR, the sticks, triggers and grips do the same, and a board in front of you shows which is which. VR driving is new.
 
